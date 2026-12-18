@@ -4,7 +4,7 @@
  * Copyright (c) 1997 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999-2004 Hewlett-Packard Development Company, L.P.
  * Copyright (c) 2007 Free Software Foundation, Inc.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -296,7 +296,8 @@ GC_check_annotated_obj(oh *ohdr)
 }
 #endif /* !SHORT_DBG_HDRS */
 
-STATIC GC_describe_type_fn GC_describe_type_fns[MAXOBJKINDS] = { 0 };
+STATIC GC_VAR_ATTR GC_describe_type_fn GC_describe_type_fns[MAXOBJKINDS]
+    = { 0 };
 
 GC_API void GC_CALL
 GC_register_describe_type_fn(int kind, GC_describe_type_fn fn)

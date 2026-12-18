@@ -6,13 +6,15 @@
 [![GitHub Actions build status (cmake)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-build.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-build.yml?query=branch%3Amaster)
 [![GitHub Actions build status (cmake extra)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-build-extra.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-build-extra.yml?query=branch%3Amaster)
 [![GitHub Actions build status (cmake cosmo)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-cosmo.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-cosmo.yml?query=branch%3Amaster)
+[![GitHub Actions build status (cmake qemu)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-qemu.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-qemu.yml?query=branch%3Amaster)
+[![GitHub Actions build status (cmake WebAssembly)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-webassembly.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/cmake-webassembly.yml?query=branch%3Amaster)
+[![GitHub Actions build status (coverage)](https://github.com/bdwgc/bdwgc/actions/workflows/coverage.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/coverage.yml?query=branch%3Amaster)
 [![GitHub Actions build status (zig build/test)](https://github.com/bdwgc/bdwgc/actions/workflows/zig-build.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/zig-build.yml?query=branch%3Amaster)
 [![GitHub Actions build status (zig cross-compile Linux)](https://github.com/bdwgc/bdwgc/actions/workflows/zig-cross-compile.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/zig-cross-compile.yml?query=branch%3Amaster)
 [![GitHub Actions build status (zig cross-compile non-Linux)](https://github.com/bdwgc/bdwgc/actions/workflows/zig-cross-compile-other.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/zig-cross-compile-other.yml?query=branch%3Amaster)
 [![GitHub Actions build status (Makefile.direct)](https://github.com/bdwgc/bdwgc/actions/workflows/make-direct-build.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/make-direct-build.yml?query=branch%3Amaster)
 [![GitHub Actions status (cppcheck)](https://github.com/bdwgc/bdwgc/actions/workflows/cppcheck.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/cppcheck.yml?query=branch%3Amaster)
-[![GitHub Actions status (clang-format)](https://github.com/bdwgc/bdwgc/actions/workflows/clang-format-check.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/clang-format-check.yml?query=branch%3Amaster)
-[![GitHub Actions status (zig format)](https://github.com/bdwgc/bdwgc/actions/workflows/zig-format-check.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/zig-format-check.yml?query=branch%3Amaster)
+[![GitHub Actions status (format check)](https://github.com/bdwgc/bdwgc/actions/workflows/format-check.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/format-check.yml?query=branch%3Amaster)
 [![GitHub Actions status (CSA check)](https://github.com/bdwgc/bdwgc/actions/workflows/csa-check.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/csa-check.yml?query=branch%3Amaster)
 [![GitHub Actions status (spell-check)](https://github.com/bdwgc/bdwgc/actions/workflows/spell-check.yml/badge.svg?event=push)](https://github.com/bdwgc/bdwgc/actions/workflows/spell-check.yml?query=branch%3Amaster)
 [![CodeQL](https://github.com/bdwgc/bdwgc/workflows/CodeQL/badge.svg)](https://github.com/bdwgc/bdwgc/actions/workflows/CodeQL.yml?query=branch%3Amaster)
@@ -31,7 +33,6 @@ collector for C and C++.
 
 License: [MIT-style](LICENSE)
 
-
 ## Download
 
 You might find a more recent/stable version on the
@@ -41,33 +42,32 @@ You might find a more recent/stable version on the
 Also, the latest bug fixes and new features are available in the
 [development repository](https://github.com/bdwgc/bdwgc).
 
-
 ## Overview
 
 This is intended to be a general purpose, garbage collecting storage
 allocator.  The algorithms used are described in:
 
- * Boehm, H., and M. Weiser, "Garbage Collection in an Uncooperative
+* Boehm, H., and M. Weiser, "Garbage Collection in an Uncooperative
    Environment", Software Practice & Experience, September 1988, pp. 807-820.
 
- * Boehm, H., A. Demers, and S. Shenker, "Mostly Parallel Garbage Collection",
+* Boehm, H., A. Demers, and S. Shenker, "Mostly Parallel Garbage Collection",
    Proceedings of the ACM SIGPLAN '91 Conference on Programming Language Design
    and Implementation, SIGPLAN Notices 26, 6 (June 1991), pp. 157-164.
 
- * Boehm, H., "Space Efficient Conservative Garbage Collection", Proceedings
+* Boehm, H., "Space Efficient Conservative Garbage Collection", Proceedings
    of the ACM SIGPLAN '91 Conference on Programming Language Design and
    Implementation, SIGPLAN Notices 28, 6 (June 1993), pp. 197-206.
 
- * Boehm H., "Reducing Garbage Collector Cache Misses", Proceedings of the
+* Boehm H., "Reducing Garbage Collector Cache Misses", Proceedings of the
    2000 International Symposium on Memory Management.
 
 Possible interactions between the collector and optimizing compilers are
 discussed in
 
- * Boehm, H., and D. Chase, "A Proposal for GC-safe C Compilation",
+* Boehm, H., and D. Chase, "A Proposal for GC-safe C Compilation",
    The Journal of C Language Translation 4, 2 (December 1992).
 
- * Boehm H., "Simple GC-safe Compilation", Proceedings of the ACM SIGPLAN '96
+* Boehm H., "Simple GC-safe Compilation", Proceedings of the ACM SIGPLAN '96
    Conference on Programming Language Design and Implementation.
 
 Unlike the collector described in the second reference, this collector
@@ -99,7 +99,6 @@ Further collector documentation can be found in the
 
 Some of the known uses of the collector are listed on the GitHub
 [Known-clients](https://github.com/bdwgc/bdwgc/wiki/Known-clients) page.
-
 
 ## General Description
 
@@ -138,7 +137,8 @@ large objects to be disregarded, greatly reducing the probability of
 accidental retention of large objects.  For most purposes it seems
 best to compile with `ALL_INTERIOR_POINTERS` and to use
 `GC_malloc_ignore_off_page` if you get collector warnings from
-allocations of very large objects.  See [here](docs/debugging.md) for details.
+allocations of very large objects.  See the
+[debugging documentation](docs/debugging.md) for details.
 
 *Warning*: pointers inside memory allocated by the standard (system) `malloc`
 are not seen by the garbage collector.  Thus objects pointed to only from such
@@ -185,17 +185,16 @@ ensure that any pointers stored in thread-local storage are also
 stored on the thread's stack for the duration of their lifetime.
 (This is arguably a longstanding bug, but it has not been fixed yet.)
 
-
 ## Building and Installing
 
 There are multiple ways to build the collector:
 
-  * CMake (it is the recommended way)
-  * GNU autoconf/automake
-  * Zig (experimental)
-  * MS nmake (directly)
-  * Makefile.direct
-  * Manual C compilation
+* CMake (it is the recommended way)
+* GNU autoconf/automake
+* Zig (experimental)
+* MS nmake (directly)
+* Makefile.direct
+* Manual C compilation
 
 ### CMake
 
@@ -294,8 +293,8 @@ the macros listed in [macros.md](docs/macros.md) file.
 The library is built with multi-threading support enabled (i.e. for
 thread-safe operation) by default, unless explicitly disabled by:
 
-  * `-Denable_threads=false` option passed to `cmake` or `zig build`
-  * `--disable-threads` option passed to `./configure`
+* `-Denable_threads=false` option passed to `cmake` or `zig build`
+* `--disable-threads` option passed to `./configure`
 
 The collector operates silently in the default configuration.
 In the event of issues, this can usually be changed by defining the
@@ -315,7 +314,6 @@ is the MS compiler (as of Visual Studio 2022).
 If needed, most OS distributes have `libatomic_ops` package; alternatively,
 you can download or clone it from
 [libatomic_ops](https://github.com/bdwgc/libatomic_ops) repository on GitHub.
-
 
 ## Portability
 
@@ -349,13 +347,12 @@ you may have to adjust the alignment parameters defined in
 `include/private/gc_priv.h` file.  Note that this may also be an issue with
 packed records/structs, if those enforce less alignment for pointers.
 
-A port to a machine that is not byte addressed, or does not use 32 bit
-or 64 bit addresses will require a major effort.  A port to plain MSDOS
-or win16 is hard.
+A port to a machine that is not byte addressed, or does not use 32- or 64-bit
+addresses will require a major effort.  A port to plain MSDOS or win16 is
+hard.
 
-For machines not already mentioned, or for nonstandard compilers,
-some porting suggestions are provided [here](docs/porting.md).
-
+For machines not already mentioned, or for nonstandard compilers, some
+suggestions are provided in the [porting instructions](docs/porting.md).
 
 ## The C Interface to the Allocator
 
@@ -467,7 +464,6 @@ accessing garbage collector routines.
 There are provisions for allocation with explicit type information.
 This is rarely necessary.  Details can be found in `gc_typed.h` file.
 
-
 ## The C++ Interface to the Allocator
 
 The Ellis-Hull C++ interface to the collector is included in the collector
@@ -478,15 +474,14 @@ distribution.  If you intend to use this, type
 This creates `libgccpp.a` and `libgctba.a` files, or their shared library
 equivalents (`libgccpp.so` and `libgctba.so` files).  You should link with
 either the first (`gccpp`) or the second one (`gctba`), but not both.
-See `gc_cpp.h` file and [here](docs/gcinterface.md) for the definition of the
-interface.  This interface tries to approximate the Ellis-Detlefs C++ garbage
-collection proposal without compiler changes.
+See `gc_cpp.h` file and the [interface overview](docs/gcinterface.md) for the
+definition of the interface.  This interface tries to approximate the
+Ellis-Detlefs C++ garbage collection proposal without compiler changes.
 
 Very often it will also be necessary to use `gc_allocator.h` file and the
 allocator declared there to construct STL data structures.  Otherwise
 subobjects of STL data structures will be allocated using a system
 allocator, and objects they refer to may be prematurely collected.
-
 
 ## Use as Leak Detector
 
@@ -513,7 +508,6 @@ sometimes be slightly *less* effective in the leak finding mode, because
 `GC_debug_free` actually results in reuse of the object.  (Otherwise the
 object is simply marked invalid.)  Also, note that most GC tests are not
 designed to run meaningfully in `FIND_LEAK` mode.
-
 
 ## Debugging Facilities
 
@@ -567,7 +561,6 @@ necessary when finalization routines are invoked.  For details, about what is
 stored in the header, see the definition of the type `oh` in `dbg_mlc.h`
 file.)
 
-
 ## Incremental/Generational Collection
 
 The collector normally interrupts client code for the duration of
@@ -601,7 +594,6 @@ of information:
      `GC_reachable_here` call are likely to be observed very infrequently and
      hard to trace.
 
-
 ## Bugs
 
 Any memory that does not have a recognizable pointer to it will be reclaimed.
@@ -622,7 +614,6 @@ per MB of accessible memory that needs to be scanned and processed.
 Your mileage may vary.)  The incremental/generational collection facility
 may help in some cases.
 
-
 ## Feedback, Contribution, Questions and Notifications
 
 Please address bug reports and new feature ideas to
@@ -631,7 +622,9 @@ submission please check that it has not been done yet by someone else.
 
 If you want to contribute, submit
 a [pull request](https://github.com/bdwgc/bdwgc/pulls) to GitHub.
-Please process the modified files with clang-format before the submission.
+Please process the modified files with `cspell`, `clang-format` (and similar
+formatting tools, see the relevant GitHub workflow file) before the
+submission.
 
 If you need help, use
 [Stack Overflow](https://stackoverflow.com/questions/tagged/boehm-gc).
@@ -647,7 +640,6 @@ To get new release announcements, subscribe to
 To be notified on all issues, please
 [watch](https://github.com/bdwgc/bdwgc/watchers) the project on
 GitHub.
-
 
 ## Copyright & Warranty, Contributors
 

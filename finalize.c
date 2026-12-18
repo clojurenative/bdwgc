@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1996 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 2007 Free Software Foundation, Inc.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -328,9 +328,11 @@ GC_INLINE void
 GC_complete_ongoing_collection(void)
 {
   if (UNLIKELY(GC_collection_in_progress())) {
+    GC_setup_fault_handler_per_gc();
     while (!GC_mark_some(NULL)) {
       /* Empty. */
     }
+    GC_reset_fault_handler_per_gc();
   }
 }
 
@@ -339,7 +341,7 @@ GC_complete_ongoing_collection(void)
 #  ifndef GC_TOGGLE_REFS_NOT_NEEDED
 typedef union toggle_ref_u GCToggleRef;
 
-STATIC GC_toggleref_func GC_toggleref_callback = 0;
+STATIC GC_VAR_ATTR GC_toggleref_func GC_toggleref_callback = 0;
 
 GC_INNER void
 GC_process_togglerefs(void)
@@ -386,7 +388,7 @@ GC_process_togglerefs(void)
 
 STATIC void GC_normal_finalize_mark_proc(ptr_t);
 
-STATIC void
+GC_INNER void
 GC_mark_togglerefs(void)
 {
   size_t i;
@@ -515,7 +517,7 @@ GC_toggleref_add(void *obj, int is_strong_ref)
 
 /* Finalizer callback support. */
 
-STATIC GC_await_finalize_proc GC_object_finalized_proc = 0;
+STATIC GC_VAR_ATTR GC_await_finalize_proc GC_object_finalized_proc = 0;
 
 GC_API void GC_CALL
 GC_set_await_finalize_proc(GC_await_finalize_proc fn)
@@ -1247,7 +1249,7 @@ GC_finalize(void)
  * of `GC_invoke_finalizers()`; zero means no limit.  Accessed with the
  * allocator lock held.
  */
-STATIC unsigned GC_interrupt_finalizers = 0;
+STATIC GC_VAR_ATTR unsigned GC_interrupt_finalizers = 0;
 
 #  ifndef JAVA_FINALIZATION_NOT_NEEDED
 
@@ -1386,13 +1388,15 @@ invoke_finalizers_internal(GC_bool all)
     fo_set_next(curr_fo, NULL);
     real_ptr = (ptr_t)curr_fo->fo_hidden_base; /*< revealed */
     curr_fo->fo_fn(real_ptr, curr_fo->fo_client_data);
-    curr_fo->fo_client_data = NULL;
-    ++count;
+    GC_reachable_here(curr_fo->fo_client_data);
     /*
      * Explicit freeing of `curr_fo` is probably a bad idea.
      * It throws off accounting if nearly all objects are finalizable.
-     * Otherwise it should not matter.
+     * Otherwise it should not matter.  But dropping a reference to the
+     * client data immediately is worth to do.
      */
+    curr_fo->fo_client_data = NULL;
+    ++count;
   }
   /* `bytes_freed_before` is initialized whenever `count` is nonzero. */
   if (count != 0
@@ -1432,7 +1436,7 @@ GC_notify_or_invoke_finalizers(void)
   if (GC_gc_no != GC_last_back_trace_gc_no
       && LIKELY(GC_gc_no > 1) /*< skip initial collection */) {
 #    ifdef KEEP_BACK_PTRS
-    static GC_bool bt_in_progress = FALSE;
+    static GC_VAR_ATTR GC_bool bt_in_progress;
 
     if (!bt_in_progress) {
       long i;

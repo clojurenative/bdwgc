@@ -2,6 +2,7 @@
 
 # Binary files (in root dir, cord, tests):
 *.a
+*.dSYM/
 *.dbg
 *.dll
 *.dylib
@@ -159,6 +160,7 @@ gc.def
 .vscode/
 
 # AI agents:
+/.review-worktrees/
 /.workspace_rag/
 
 # Code analysis tools:

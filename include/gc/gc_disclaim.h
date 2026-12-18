@@ -25,13 +25,6 @@ extern "C" {
  * (i.e. with `ENABLE_DISCLAIM` macro defined).
  */
 
-/**
- * Prepare the object kind used by `GC_finalized_malloc`.  Call it from
- * your initialization code or, at least, at some point before using
- * finalized allocations.  The function is thread-safe.
- */
-GC_API void GC_CALL GC_init_finalized_malloc(void);
-
 /** Type of a disclaim callback.  Called with the allocator lock held. */
 typedef int(GC_CALLBACK *GC_disclaim_proc)(void * /* `obj` */);
 
@@ -41,15 +34,29 @@ typedef int(GC_CALLBACK *GC_disclaim_proc)(void * /* `obj` */);
  * reclaim the object on this collection cycle (`proc()` should not try to
  * resurrect the object otherwise); objects reachable from `proc()`
  * (including the referred closure object) will be protected from collection
- * if `mark_from_all` is nonzero, but at the expense that long chains of
- * objects will take many cycles to reclaim.  Any call to `GC_free()`
- * (or friends) deallocates the object (pointed by the argument) without
- * inquiring `proc()`.  Acquires the allocator lock.  No-op in the find-leak
- * mode.
+ * if `mark_unconditionally` is nonzero, but at the expense that long chains
+ * of objects will take many cycles to reclaim.  A non-zero value of
+ * `mark_unconditionally` implies the client should be careful not to create
+ * a pointer cycle involving the allocated object, as it would prevent
+ * collection of the object.  Any call to `GC_free()` (or friends) deallocates
+ * the object (pointed to by the argument) without inquiring `proc()`.
+ * Acquires the allocator lock.  No-op in the find-leak mode.
+ * Note: the internal `GC_disclaim_and_reclaim()` invokes the disclaim
+ * callback for every slot (including free-list fragments) in a heap block
+ * that has no mark bit set - client should take care not to misinterpret
+ * the object's first "pointer-sized" which is also used as a link pointer to
+ * the next free object.
  */
-GC_API void GC_CALL GC_register_disclaim_proc(int /* `kind` */,
-                                              GC_disclaim_proc /* `proc` */,
-                                              int /* `mark_from_all` */);
+GC_API void GC_CALL
+GC_register_disclaim_proc(int /* `kind` */, GC_disclaim_proc /* `proc` */,
+                          int /* `mark_unconditionally` */);
+
+/**
+ * Prepare the object kind used by `GC_finalized_malloc`.  Call it from
+ * your initialization code or, at least, at some point before using
+ * `GC_finalized_malloc()`.  The function is thread-safe.
+ */
+GC_API void GC_CALL GC_init_finalized_malloc(void);
 
 /** The finalizer closure used by `GC_finalized_malloc`. */
 struct GC_finalizer_closure {
@@ -66,10 +73,14 @@ struct GC_finalizer_closure {
  * (thus, `fc->proc()` should not try to resurrect the object).
  * The other objects reachable from `fc->proc()` (including the closure
  * object in case it is a heap-allocated one) will be protected from
- * collection.  Note that `GC_size()` (applied to such allocated object)
- * returns a value slightly bigger than the specified allocation size,
- * and that `GC_base()` result points to a "pointer-sized" word prior
- * to the start of the allocated object.
+ * collection.  As a consequence, the client should guarantee no pointer
+ * cycles involving the allocated object, otherwise this would prevent
+ * collection of the object.  The start of the allocated object is
+ * pointer-aligned but not granule-aligned (having the default granule size,
+ * unlike `GC_malloc` function).  Note also that `GC_size()` (for the
+ * allocated object) returns a value slightly bigger than the specified
+ * allocation size, and that `GC_base()` result points to a "pointer-sized"
+ * word prior to the start of the allocated object.
  * The disclaim procedure is not invoked in the find-leak mode.
  * There is no debugging variant of this allocation function.
  */

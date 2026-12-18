@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -25,7 +26,7 @@ GC_default_same_obj_print_proc(void *p, void *q)
              ": %p and %p are not in the same object", p, q);
 }
 
-GC_same_obj_print_proc_t GC_same_obj_print_proc
+GC_VAR_ATTR GC_same_obj_print_proc_t GC_same_obj_print_proc
     = GC_default_same_obj_print_proc;
 
 GC_API void *GC_CALL
@@ -98,14 +99,14 @@ GC_default_is_valid_displacement_print_proc(void *p)
   ABORT_ARG1("GC_is_valid_displacement test failed", ": %p not valid", p);
 }
 
-GC_valid_ptr_print_proc_t GC_is_valid_displacement_print_proc
+GC_VAR_ATTR GC_valid_ptr_print_proc_t GC_is_valid_displacement_print_proc
     = GC_default_is_valid_displacement_print_proc;
 
 GC_API void *GC_CALL
 GC_is_valid_displacement(void *p)
 {
 #ifdef NO_ALL_INTERIOR_POINTERS
-  const /*< for CPPCHECK */
+  const /*< for `CPPCHECK` */
 #endif
       hdr *hhdr;
   struct hblk *h;
@@ -145,7 +146,7 @@ GC_default_is_visible_print_proc(void *p)
   ABORT_ARG1("GC_is_visible test failed", ": %p not GC-visible", p);
 }
 
-GC_valid_ptr_print_proc_t GC_is_visible_print_proc
+GC_VAR_ATTR GC_valid_ptr_print_proc_t GC_is_visible_print_proc
     = GC_default_is_visible_print_proc;
 
 /* Could `p` be a stack address? */
@@ -159,7 +160,7 @@ GC_on_stack(ptr_t p)
 STATIC GC_bool
 GC_is_static_root(ptr_t p)
 {
-  static size_t last_static_root_set = MAX_ROOT_SETS;
+  static GC_VAR_ATTR size_t last_static_root_set = MAX_ROOT_SETS;
   size_t i;
 
 #ifdef CPPCHECK
@@ -255,10 +256,17 @@ GC_is_visible(void *p)
         descr = *(word *)((ptr_t)base + (descr & ~(word)GC_DS_TAGS));
       } else {
         ptr_t type_descr = *(ptr_t *)base;
+        const valid_ds_bitmap_t *bitmap = hhdr->hb_valid_ds_bitmap;
 
-        if (UNLIKELY(NULL == type_descr)) {
-          /* See the comment in `GC_mark_from`. */
+        /* Guard against misinterpreting the next link, see `GC_mark_from`. */
+        if (UNLIKELY(NULL == type_descr))
           goto fail;
+        if (bitmap != NULL) {
+          size_t bit_no = MARK_BIT_NO((size_t)(base - (ptr_t)HBLKPTR(base)),
+                                      hhdr->hb_sz);
+
+          if (UNLIKELY(!hdr_valid_ds_mark(bitmap, bit_no)))
+            goto fail;
         }
         descr = *(word *)(type_descr
                           - ((GC_signed_word)descr

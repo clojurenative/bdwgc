@@ -2,7 +2,7 @@
  * Copyright 1988, 1989 Hans-J. Boehm, Alan J. Demers
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1999-2004 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -48,13 +48,7 @@ GC_alloc_reclaim_list(struct obj_kind *ok)
 STATIC ptr_t
 GC_alloc_large(size_t lb_adjusted, int kind, unsigned flags, size_t align_m1)
 {
-  /*
-   * TODO: It is unclear which retries limit is sufficient (value of 3 leads
-   * to fail in some 32-bit applications, 10 is a kind of arbitrary value).
-   */
-#define MAX_ALLOCLARGE_RETRIES 10
-
-  int retry_cnt;
+  struct collect_expand_retry_s retry_info;
   size_t n_blocks; /*< includes alignment */
   struct hblk *h;
   ptr_t result;
@@ -79,14 +73,10 @@ GC_alloc_large(size_t lb_adjusted, int kind, unsigned flags, size_t align_m1)
     h = GC_allochblk(lb_adjusted, kind, flags, align_m1);
   }
 #endif
-  for (retry_cnt = 0; NULL == h; retry_cnt++) {
-    /*
-     * Only a few iterations are expected at most, otherwise something
-     * is wrong in one of the functions called below.
-     */
-    if (retry_cnt > MAX_ALLOCLARGE_RETRIES)
-      ABORT("Too many retries in GC_alloc_large");
-    if (UNLIKELY(!GC_collect_or_expand(n_blocks, flags, retry_cnt > 0)))
+  BZERO(&retry_info, sizeof(retry_info));
+  /* Only a few iterations happen typically. */
+  while (NULL == h) {
+    if (UNLIKELY(!GC_collect_or_expand(n_blocks, flags, &retry_info)))
       return NULL;
     h = GC_allochblk(lb_adjusted, kind, flags, align_m1);
   }
@@ -133,7 +123,7 @@ STATIC void
 GC_extend_size_map(size_t i)
 {
   size_t original_lg = ALLOC_REQUEST_GRANS(i);
-  size_t lg;
+  size_t lg = original_lg;
   /*
    * The size we try to preserve.  Close to `i`, unless this would
    * introduce too many distinct sizes.
@@ -146,16 +136,16 @@ GC_extend_size_map(size_t i)
 
   GC_ASSERT(I_HOLD_LOCK());
   GC_ASSERT(0 == GC_size_map[i]);
-  if (0 == GC_size_map[smaller_than_i]) {
-    low_limit = byte_sz - (byte_sz >> 2); /*< much smaller than `i` */
-    lg = original_lg;
-    while (GC_size_map[low_limit] != 0)
-      low_limit++;
-  } else {
-    low_limit = smaller_than_i + 1;
-    while (GC_size_map[low_limit] != 0)
-      low_limit++;
-
+  low_limit = GC_size_map[smaller_than_i] != 0 ? smaller_than_i + 1
+                                               : byte_sz - (byte_sz >> 2);
+  for (;; low_limit++) {
+    /* Workaround GCC analyzer "infinite loop" FP warning. */
+    if (low_limit > i)
+      ABORT("GC_size_map overrun");
+    if (0 == GC_size_map[low_limit])
+      break;
+  }
+  if (GC_size_map[smaller_than_i] != 0) {
     lg = ALLOC_REQUEST_GRANS(low_limit);
     lg += lg >> 3;
     if (lg < original_lg)
@@ -223,6 +213,8 @@ GC_generic_malloc_inner_small(size_t lb, int kind)
   }
   *opp = obj_link(op);
   obj_link(op) = NULL;
+  if (IS_INDIR_PER_OBJ_DESCR(ok->ok_descriptor))
+    GC_set_valid_ds_mark_obj(op);
   GC_bytes_allocd += GRANULES_TO_BYTES((word)lg);
   return op;
 }
@@ -252,7 +244,7 @@ GC_generic_malloc_inner(size_t lb, int kind, unsigned flags)
 }
 
 #ifdef GC_COLLECT_AT_MALLOC
-size_t GC_dbg_collect_at_malloc_min_lb = (GC_COLLECT_AT_MALLOC);
+GC_VAR_ATTR size_t GC_dbg_collect_at_malloc_min_lb = (GC_COLLECT_AT_MALLOC);
 #endif
 
 GC_INNER void *
@@ -353,6 +345,7 @@ GC_malloc_kind_aligned_global(size_t lb, int kind, size_t align_m1)
 {
   GC_ASSERT(kind < MAXOBJKINDS);
   if (SMALL_OBJ(lb) && LIKELY(align_m1 < HBLKSIZE / 2)) {
+    struct obj_kind *ok = &GC_obj_kinds[kind];
     void *op;
     void **opp;
     size_t lg;
@@ -360,7 +353,7 @@ GC_malloc_kind_aligned_global(size_t lb, int kind, size_t align_m1)
     GC_DBG_COLLECT_AT_MALLOC(lb);
     LOCK();
     lg = GC_size_map[lb];
-    opp = &GC_obj_kinds[kind].ok_freelist[lg];
+    opp = &ok->ok_freelist[lg];
     op = *opp;
     if (UNLIKELY(align_m1 >= GC_GRANULE_BYTES)) {
       /* TODO: Avoid linear search. */
@@ -375,6 +368,8 @@ GC_malloc_kind_aligned_global(size_t lb, int kind, size_t align_m1)
       *opp = obj_link(op);
       if (kind != PTRFREE)
         obj_link(op) = NULL;
+      if (IS_INDIR_PER_OBJ_DESCR(ok->ok_descriptor))
+        GC_set_valid_ds_mark_obj(op);
       GC_bytes_allocd += GRANULES_TO_BYTES((word)lg);
       UNLOCK();
       GC_ASSERT((ADDR(op) & align_m1) == 0);
@@ -429,6 +424,7 @@ GC_generic_malloc_uncollectable(size_t lb, int kind)
   }
 
   if (SMALL_OBJ(lb)) {
+    struct obj_kind *ok = &GC_obj_kinds[kind];
     void **opp;
     size_t lg;
 
@@ -438,11 +434,13 @@ GC_generic_malloc_uncollectable(size_t lb, int kind)
     GC_DBG_COLLECT_AT_MALLOC(lb_orig);
     LOCK();
     lg = GC_size_map[lb];
-    opp = &GC_obj_kinds[kind].ok_freelist[lg];
+    opp = &ok->ok_freelist[lg];
     op = *opp;
     if (LIKELY(op != NULL)) {
       *opp = obj_link(op);
       obj_link(op) = NULL;
+      if (IS_INDIR_PER_OBJ_DESCR(ok->ok_descriptor))
+        GC_set_valid_ds_mark_obj(op);
       GC_bytes_allocd += GRANULES_TO_BYTES((word)lg);
       /*
        * Mark bit was already set on free list.  It will be cleared only
@@ -771,6 +769,7 @@ GC_free_internal(void *base, const hdr *hhdr, size_t clear_ofs,
   int kind = hhdr->hb_obj_kind;
 
   GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(GC_is_initialized);
 #ifdef LOG_ALLOCS
   GC_log_printf("Free %p after GC #%lu\n", base, (unsigned long)GC_gc_no);
 #endif
@@ -808,6 +807,14 @@ GC_free_internal(void *base, const hdr *hhdr, size_t clear_ofs,
     flh = &ok->ok_freelist[lg];
     obj_link(base) = *flh;
     *flh = (ptr_t)base;
+
+    if (IS_INDIR_PER_OBJ_DESCR(ok->ok_descriptor)) {
+      size_t bit_no
+          = MARK_BIT_NO((size_t)((ptr_t)base - (ptr_t)HBLKPTR(base)), lb);
+
+      GC_ASSERT(hdr_valid_ds_mark(hhdr->hb_valid_ds_bitmap, bit_no));
+      hdr_clear_valid_ds_mark(hhdr, bit_no);
+    }
   } else {
     if (clear_lb > 0)
       BZERO((ptr_t)base + clear_ofs, clear_lb);
@@ -815,6 +822,16 @@ GC_free_internal(void *base, const hdr *hhdr, size_t clear_ofs,
       GC_large_allocd_bytes -= HBLKSIZE * OBJ_SZ_TO_BLOCKS(lb);
     }
     GC_ASSERT(ADDR(HBLKPTR(base)) == ADDR(hhdr->hb_block));
+    /*
+     * Incremental marking can leave this object on the mark stack while
+     * the mutator explicitly frees it.  Releasing its blocks invalidates
+     * the header needed by a custom mark procedure, and reallocation can
+     * give the same address with a different descriptor.  Drop pending scans
+     * of this object before its storage becomes available for reuse.
+     */
+    if (UNLIKELY(GC_collection_in_progress()))
+      GC_mark_stack_remove_range((ptr_t)base, (ptr_t)base + lb);
+
     GC_freehblk(hhdr->hb_block);
   }
   FREE_PROFILER_HOOK(base);

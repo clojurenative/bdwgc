@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1996 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999-2011 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -55,9 +55,9 @@
  */
 
 /* Number of bytes not intended to be collected. */
-word GC_non_gc_bytes = 0;
+GC_VAR_ATTR word GC_non_gc_bytes = 0;
 
-word GC_gc_no = 0;
+GC_VAR_ATTR word GC_gc_no = 0;
 
 #ifndef NO_CLOCK
 
@@ -137,21 +137,22 @@ GC_is_incremental_mode(void)
 int GC_parallel = FALSE; /*< parallel collection is off by default */
 #endif
 
-#ifdef GC_FULL_FREQ
-int GC_full_freq = GC_FULL_FREQ;
-#else
 /*
  * Every `GC_full_freq + 1` collection is a full collection, whether we
  * need it or not.
  */
-int GC_full_freq = 19;
+#ifdef GC_FULL_FREQ
+#  define FULL_FREQ_INIT (GC_FULL_FREQ)
+#else
+#  define FULL_FREQ_INIT 19
 #endif
+GC_VAR_ATTR int GC_full_freq = FULL_FREQ_INIT;
 
 #ifdef THREAD_LOCAL_ALLOC
 GC_INNER GC_bool GC_world_stopped = FALSE;
 #endif
 
-STATIC GC_bool GC_disable_automatic_collection = FALSE;
+STATIC GC_VAR_ATTR GC_bool GC_disable_automatic_collection = FALSE;
 
 GC_API void GC_CALL
 GC_set_disable_automatic_collection(int value)
@@ -207,16 +208,19 @@ GC_get_dont_add_byte_at_end(void)
 /* Some more variables. */
 
 #ifdef GC_DONT_EXPAND
-int GC_dont_expand = TRUE;
+#  define DONT_EXPAND_INIT TRUE
 #else
-int GC_dont_expand = FALSE;
+#  define DONT_EXPAND_INIT FALSE
 #endif
+GC_VAR_ATTR int GC_dont_expand = DONT_EXPAND_INIT;
 
 #ifdef GC_FREE_SPACE_DIVISOR
-word GC_free_space_divisor = GC_FREE_SPACE_DIVISOR; /*< must be positive */
+#  define FREE_SPACE_DIVISOR_INIT \
+    (GC_FREE_SPACE_DIVISOR) /*< must be positive */
 #else
-word GC_free_space_divisor = 3;
+#  define FREE_SPACE_DIVISOR_INIT 3
 #endif
+GC_VAR_ATTR word GC_free_space_divisor = FREE_SPACE_DIVISOR_INIT;
 
 GC_INNER int GC_CALLBACK
 GC_never_stop_func(void)
@@ -225,20 +229,21 @@ GC_never_stop_func(void)
 }
 
 #ifdef GC_TIME_LIMIT
-/*
- * We try to keep pause times from exceeding this by much.
- * In milliseconds.
- */
-unsigned long GC_time_limit = GC_TIME_LIMIT;
+#  define TIME_LIMIT_INIT (GC_TIME_LIMIT)
 #elif defined(PARALLEL_MARK)
 /*
  * The parallel marker cannot be interrupted for now, so the time limit
  * is absent by default.
  */
-unsigned long GC_time_limit = GC_TIME_UNLIMITED;
+#  define TIME_LIMIT_INIT GC_TIME_UNLIMITED
 #else
-unsigned long GC_time_limit = 15;
+#  define TIME_LIMIT_INIT 15
 #endif
+/*
+ * We try to keep pause times from exceeding this by much.
+ * In milliseconds.
+ */
+GC_VAR_ATTR unsigned long GC_time_limit = TIME_LIMIT_INIT;
 
 #ifndef NO_CLOCK
 /*
@@ -246,7 +251,7 @@ unsigned long GC_time_limit = 15;
  * Not updated by `GC_set_time_limit()`.
  * Ignored if the value of `GC_time_limit` is `GC_TIME_UNLIMITED`.
  */
-STATIC unsigned long GC_time_lim_nsec = 0;
+STATIC GC_VAR_ATTR unsigned long GC_time_lim_nsec = 0;
 
 #  define TV_NSEC_LIMIT (1000UL * 1000) /*< amount of nanoseconds in 1 ms */
 
@@ -271,7 +276,7 @@ GC_get_time_limit_tv(void)
 #endif /* !NO_CLOCK */
 
 /* Note: accessed holding the allocator lock. */
-STATIC GC_stop_func GC_default_stop_func = GC_never_stop_func;
+STATIC GC_VAR_ATTR GC_stop_func GC_default_stop_func = GC_never_stop_func;
 
 GC_API void GC_CALL
 GC_set_stop_func(GC_stop_func stop_func)
@@ -299,8 +304,8 @@ GC_get_stop_func(void)
 STATIC int GC_CALLBACK
 GC_timeout_stop_func(void)
 {
+  static GC_VAR_ATTR unsigned count;
   CLOCK_TYPE current_time;
-  static unsigned count = 0;
   unsigned long time_diff, nsec_diff;
 
   GC_ASSERT(I_HOLD_LOCK());
@@ -313,10 +318,6 @@ GC_timeout_stop_func(void)
   GET_TIME(current_time);
   time_diff = MS_TIME_DIFF(current_time, GC_start_time);
   nsec_diff = NS_FRAC_TIME_DIFF(current_time, GC_start_time);
-#  if defined(CPPCHECK)
-  /* Note: GCC reports a warning if `GC_noop1_ptr()` is used here. */
-  GC_noop1(ADDR(&nsec_diff));
-#  endif
   if (time_diff >= GC_time_limit
       && (time_diff > GC_time_limit || nsec_diff >= GC_time_lim_nsec)) {
     GC_COND_LOG_PRINTF(
@@ -330,11 +331,11 @@ GC_timeout_stop_func(void)
 #endif /* !GC_DISABLE_INCREMENTAL */
 
 #ifdef THREADS
-GC_INNER word GC_total_stacksize = 0;
+GC_INNER GC_VAR_ATTR word GC_total_stacksize = 0;
 #endif
 
 /* The lowest value returned by `min_bytes_allocd()`. */
-static size_t min_bytes_allocd_minimum = 1;
+static GC_VAR_ATTR size_t min_bytes_allocd_minimum = 1;
 
 GC_API void GC_CALL
 GC_set_min_bytes_allocd(size_t value)
@@ -479,7 +480,7 @@ GC_start_incremental_collection(void)
 GC_INNER GC_bool
 GC_should_collect(void)
 {
-  static word last_min_bytes_allocd, last_gc_no;
+  static GC_VAR_ATTR word last_min_bytes_allocd, last_gc_no;
 
   GC_ASSERT(I_HOLD_LOCK());
   if (last_gc_no != GC_gc_no) {
@@ -507,7 +508,7 @@ GC_should_collect(void)
  * Called at start of full collections.  Not called if zero.
  * Called with the allocator lock held.  Not used by the collector itself.
  */
-/* `STATIC` */ GC_start_callback_proc GC_start_call_back = 0;
+/* `STATIC` */ GC_VAR_ATTR GC_start_callback_proc GC_start_call_back = 0;
 
 GC_API void GC_CALL
 GC_set_start_callback(GC_start_callback_proc fn)
@@ -594,7 +595,7 @@ GC_maybe_gc(void)
   }
 }
 
-STATIC GC_on_collection_event_proc GC_on_collection_event = 0;
+STATIC GC_VAR_ATTR GC_on_collection_event_proc GC_on_collection_event = 0;
 
 GC_API void GC_CALL
 GC_set_on_collection_event(GC_on_collection_event_proc fn)
@@ -672,7 +673,6 @@ GC_try_to_collect_inner(GC_stop_func stop_func)
     /* TODO: Notify `GC_EVENT_ABANDON`. */
     return FALSE;
   }
-  GC_invalidate_mark_state(); /*< flush mark stack */
   GC_clear_marks();
   SAVE_CALLERS_TO_LAST_STACK();
   GC_is_full_gc = TRUE;
@@ -683,7 +683,7 @@ GC_try_to_collect_inner(GC_stop_func stop_func)
        * We are partially done and have no way to complete or use
        * current work.  Reestablish invariants as cheaply as possible.
        */
-      GC_invalidate_mark_state();
+      GC_invalidate_mark_stack();
       GC_unpromote_black_lists();
     } else {
       /*
@@ -735,7 +735,7 @@ GC_try_to_collect_inner(GC_stop_func stop_func)
  * since otherwise we allocate too much during garbage collection, and
  * the cleanup gets expensive.
  */
-STATIC unsigned GC_rate = GC_RATE;
+STATIC GC_VAR_ATTR unsigned GC_rate = GC_RATE;
 
 GC_API void GC_CALL
 GC_set_rate(int value)
@@ -760,7 +760,7 @@ GC_get_rate(void)
  * A value of 1 means that we finish the second time, no matter how long
  * it takes.  Does not count the initial root scan for a full collection.
  */
-static int max_prior_attempts = MAX_PRIOR_ATTEMPTS;
+static GC_VAR_ATTR int max_prior_attempts = MAX_PRIOR_ATTEMPTS;
 
 GC_API void GC_CALL
 GC_set_max_prior_attempts(int value)
@@ -784,42 +784,47 @@ GC_collect_a_little_inner(size_t n_blocks)
   GC_ASSERT(GC_is_initialized);
   DISABLE_CANCEL(cancel_state);
   if (GC_incremental && GC_collection_in_progress()) {
-    size_t i;
     size_t max_deficit = GC_rate * n_blocks;
 
-    ENTER_GC();
-#ifdef PARALLEL_MARK
-    if (GC_time_limit != GC_TIME_UNLIMITED)
-      GC_parallel_mark_disabled = TRUE;
-#endif
-    for (i = GC_mark_deficit; i < max_deficit; i++) {
-      if (GC_mark_some(NULL))
-        break;
-    }
-#ifdef PARALLEL_MARK
-    GC_parallel_mark_disabled = FALSE;
-#endif
-    EXIT_GC();
+    if (GC_mark_deficit < max_deficit) {
+      size_t i = GC_mark_deficit;
 
-    if (i < max_deficit && !GC_dont_gc) {
-      GC_ASSERT(!GC_collection_in_progress());
-      /* Need to follow up with a full collection. */
-      SAVE_CALLERS_TO_LAST_STACK();
+      ENTER_GC();
+      GC_setup_fault_handler_per_gc();
 #ifdef PARALLEL_MARK
-      if (GC_parallel)
-        GC_wait_for_reclaim();
+      if (GC_time_limit != GC_TIME_UNLIMITED)
+        GC_parallel_mark_disabled = TRUE;
+#endif
+      while (!GC_mark_some(NULL)) {
+        if (++i >= max_deficit)
+          break;
+      }
+#ifdef PARALLEL_MARK
+      GC_parallel_mark_disabled = FALSE;
+#endif
+      GC_reset_fault_handler_per_gc();
+      EXIT_GC();
+
+      if (i < max_deficit && !GC_dont_gc) {
+        GC_ASSERT(!GC_collection_in_progress());
+        /* Need to follow up with a full collection. */
+        SAVE_CALLERS_TO_LAST_STACK();
+#ifdef PARALLEL_MARK
+        if (GC_parallel)
+          GC_wait_for_reclaim();
 #endif
 #ifndef NO_CLOCK
-      if (GC_time_limit != GC_TIME_UNLIMITED
-          && GC_n_attempts < max_prior_attempts)
-        GET_TIME(GC_start_time);
+        if (GC_time_limit != GC_TIME_UNLIMITED
+            && GC_n_attempts < max_prior_attempts)
+          GET_TIME(GC_start_time);
 #endif
-      if (GC_stopped_mark(GC_n_attempts < max_prior_attempts
-                              ? GC_timeout_stop_func
-                              : GC_never_stop_func)) {
-        GC_finish_collection();
-      } else {
-        GC_n_attempts++;
+        if (GC_stopped_mark(GC_n_attempts < max_prior_attempts
+                                ? GC_timeout_stop_func
+                                : GC_never_stop_func)) {
+          GC_finish_collection();
+        } else {
+          GC_n_attempts++;
+        }
       }
     }
     if (GC_mark_deficit > 0) {
@@ -833,8 +838,8 @@ GC_collect_a_little_inner(size_t n_blocks)
 }
 
 #if !defined(NO_FIND_LEAK) || !defined(SHORT_DBG_HDRS)
-GC_INNER void (*GC_check_heap)(void) = 0;
-GC_INNER void (*GC_print_all_smashed)(void) = 0;
+GC_INNER GC_VAR_ATTR void (*GC_check_heap)(void) = 0;
+GC_INNER GC_VAR_ATTR void (*GC_print_all_smashed)(void) = 0;
 #endif
 
 GC_API int GC_CALL
@@ -892,7 +897,7 @@ GC_start_world_external(void)
 #  ifndef MUNMAP_THRESHOLD
 #    define MUNMAP_THRESHOLD 7
 #  endif
-GC_INNER unsigned GC_unmap_threshold = MUNMAP_THRESHOLD;
+GC_INNER GC_VAR_ATTR unsigned GC_unmap_threshold = MUNMAP_THRESHOLD;
 
 #  define IF_USE_MUNMAP(x) x
 #  define COMMA_IF_USE_MUNMAP(x) /* comma */ , x
@@ -944,6 +949,7 @@ GC_stopped_mark(GC_stop_func stop_func)
   if (GC_on_collection_event)
     GC_on_collection_event(GC_EVENT_PRE_STOP_WORLD);
 #endif
+  GC_setup_fault_handler_per_gc();
   STOP_WORLD();
 #ifdef THREADS
   if (GC_on_collection_event)
@@ -952,7 +958,7 @@ GC_stopped_mark(GC_stop_func stop_func)
   GC_world_stopped = TRUE;
 #  elif defined(CPPCHECK)
   /* Workaround a warning about adjacent same `if` condition. */
-  (void)0;
+  GC_noop1(0);
 #  endif
 #endif
 
@@ -995,7 +1001,8 @@ GC_stopped_mark(GC_stop_func stop_func)
   if (abandoned_at > 0) {
     /* Give the mutator a chance. */
     GC_mark_deficit = abandoned_at - 1;
-    /* TODO: Notify `GC_EVENT_MARK_ABANDON`. */
+    if (GC_on_collection_event)
+      GC_on_collection_event(GC_EVENT_MARK_ABANDON);
   } else {
     GC_gc_no++;
     /* Check all debugged objects for consistency. */
@@ -1013,6 +1020,7 @@ GC_stopped_mark(GC_stop_func stop_func)
   GC_world_stopped = FALSE;
 #endif
   START_WORLD();
+  GC_reset_fault_handler_per_gc();
 #ifdef THREADS
   if (GC_on_collection_event)
     GC_on_collection_event(GC_EVENT_POST_START_WORLD);
@@ -1070,29 +1078,24 @@ GC_stopped_mark(GC_stop_func stop_func)
   return FALSE;
 }
 
+#if !defined(NO_FIND_LEAK) || defined(THREAD_LOCAL_ALLOC)
 GC_INNER void
 GC_set_fl_marks(ptr_t q)
 {
-#ifdef GC_ASSERTIONS
+#  ifdef GC_ASSERTIONS
   ptr_t q2;
-#endif
+#  endif
   struct hblk *h = HBLKPTR(q);
   const struct hblk *last_h = h;
   hdr *hhdr;
-#ifdef MARK_BIT_PER_OBJ
-  size_t sz;
-#endif
 
   GC_ASSERT(q != NULL);
   hhdr = HDR(h);
-#ifdef MARK_BIT_PER_OBJ
-  sz = hhdr->hb_sz;
-#endif
-#ifdef GC_ASSERTIONS
+#  ifdef GC_ASSERTIONS
   q2 = (ptr_t)obj_link(q);
-#endif
+#  endif
   for (;;) {
-    size_t bit_no = MARK_BIT_NO((size_t)((ptr_t)q - (ptr_t)h), sz);
+    size_t bit_no = MARK_BIT_NO((size_t)((ptr_t)q - (ptr_t)h), hhdr->hb_sz);
 
     if (!mark_bit_from_hdr(hhdr, bit_no)) {
       set_mark_bit_from_hdr(hhdr, bit_no);
@@ -1101,7 +1104,7 @@ GC_set_fl_marks(ptr_t q)
     q = (ptr_t)obj_link(q);
     if (NULL == q)
       break;
-#ifdef GC_ASSERTIONS
+#  ifdef GC_ASSERTIONS
     /*
      * Detect a cycle in the free list.  The algorithm is to have
      * a "twice faster" iterator over the list which meets the first
@@ -1115,19 +1118,17 @@ GC_set_fl_marks(ptr_t q)
         GC_ASSERT(q2 != q);
       }
     }
-#endif
+#  endif
 
     h = HBLKPTR(q);
     if (UNLIKELY(h != last_h)) {
       last_h = h;
-      /* Update `hhdr` and `sz`. */
+      /* Update `hhdr`. */
       hhdr = HDR(h);
-#ifdef MARK_BIT_PER_OBJ
-      sz = hhdr->hb_sz;
-#endif
     }
   }
 }
+#endif
 
 #if defined(GC_ASSERTIONS) && defined(THREAD_LOCAL_ALLOC)
 /*
@@ -1180,15 +1181,16 @@ GC_check_fl_marks(void **pfreelist)
 
 /*
  * Clear all mark bits for the free list (specified by the first entry).
- * Decrement `GC_bytes_found` by number of bytes on free list.
+ * Return number of bytes on the free list.
  */
-STATIC void
+STATIC word
 GC_clear_fl_marks(ptr_t q)
 {
   struct hblk *h = HBLKPTR(q);
   const struct hblk *last_h = h;
   hdr *hhdr = HDR(h);
   size_t sz = hhdr->hb_sz; /*< normally set only once */
+  word bytes = 0;
 
   for (;;) {
     size_t bit_no = MARK_BIT_NO((size_t)((ptr_t)q - (ptr_t)h), sz);
@@ -1213,7 +1215,7 @@ GC_clear_fl_marks(ptr_t q)
       hhdr->hb_n_marks = n_marks;
 #endif
     }
-    GC_bytes_found -= (GC_signed_word)sz;
+    bytes += sz;
 
     q = (ptr_t)obj_link(q);
     if (NULL == q)
@@ -1227,8 +1229,10 @@ GC_clear_fl_marks(ptr_t q)
       sz = hhdr->hb_sz;
     }
   }
+  return bytes;
 }
 
+#ifndef NO_FIND_LEAK
 /* Mark all objects on the free lists for every object kind. */
 static void
 set_all_fl_marks(void)
@@ -1246,15 +1250,14 @@ set_all_fl_marks(void)
     }
   }
 }
+#endif
 
-/*
- * Clear free-list mark bits.  Also subtract memory remaining from
- * `GC_bytes_found` count.
- */
-static void
+/* Clear free-list mark bits.  Return number of bytes on the free lists. */
+static word
 clear_all_fl_marks(void)
 {
   unsigned kind;
+  word bytes = 0;
 
   for (kind = 0; kind < GC_n_kinds; kind++) {
     size_t lg;
@@ -1263,16 +1266,17 @@ clear_all_fl_marks(void)
       ptr_t q = (ptr_t)GC_obj_kinds[kind].ok_freelist[lg];
 
       if (q != NULL)
-        GC_clear_fl_marks(q);
+        bytes += GC_clear_fl_marks(q);
     }
   }
+  return bytes;
 }
 
 #if defined(GC_ASSERTIONS) && defined(THREAD_LOCAL_ALLOC)
 void GC_check_tls(void);
 #endif
 
-GC_on_heap_resize_proc GC_on_heap_resize = 0;
+GC_VAR_ATTR GC_on_heap_resize_proc GC_on_heap_resize = 0;
 
 /* Used for logging only. */
 GC_INLINE int
@@ -1330,12 +1334,21 @@ GC_finish_collection(void)
   }
 #endif
   COND_DUMP;
+#ifndef NO_FIND_LEAK
   if (GC_find_leak_inner) {
+#  if !defined(GC_NO_FINALIZATION) && !defined(GC_TOGGLE_REFS_NOT_NEEDED)
+    /*
+     * Mark the objects reachable from the collector internal structures
+     * only to prevent such objects to be reported as leaked ones and freed
+     * by `GC_print_all_errors()`.
+     */
+    GC_mark_togglerefs();
+#  endif
     set_all_fl_marks();
     /* This just checks; it does not really reclaim anything. */
     GC_start_reclaim(TRUE);
   }
-
+#endif
 #ifndef GC_NO_FINALIZATION
   GC_finalize();
 #endif
@@ -1355,9 +1368,9 @@ GC_finish_collection(void)
    * Note that composite objects on free list are cleared, thus
    * accidentally marking a free list is not a problem; but some objects
    * on the list itself might be marked, and the given function call
-   * fixes it.
+   * fixes it.  Also update the counter of bytes of memory reclaimed.
    */
-  clear_all_fl_marks();
+  GC_bytes_found -= (GC_signed_word)clear_all_fl_marks();
 
   GC_VERBOSE_LOG_PRINTF("Bytes recovered before sweep - f.l. count = %ld\n",
                         (long)GC_bytes_found);
@@ -1498,7 +1511,7 @@ GC_gcollect_and_unmap(void)
   (void)GC_try_to_collect_general(GC_never_stop_func, TRUE);
 }
 
-STATIC GC_on_os_get_mem_proc GC_on_os_get_mem = 0;
+STATIC GC_VAR_ATTR GC_on_os_get_mem_proc GC_on_os_get_mem = 0;
 
 GC_API void GC_CALL
 GC_set_on_os_get_mem(GC_on_os_get_mem_proc fn)
@@ -1708,10 +1721,10 @@ GC_print_heap_sects(void)
 }
 #endif /* !NO_DEBUGGING */
 
-void *GC_least_plausible_heap_addr = MAKE_CPTR(GC_WORD_MAX);
-void *GC_greatest_plausible_heap_addr = NULL;
+GC_VAR_ATTR void *GC_least_plausible_heap_addr = MAKE_CPTR(GC_WORD_MAX);
+GC_VAR_ATTR void *GC_greatest_plausible_heap_addr = NULL;
 
-STATIC word GC_max_heapsize = 0;
+STATIC GC_VAR_ATTR word GC_max_heapsize = 0;
 
 GC_API void GC_CALL
 GC_set_max_heap_size(GC_word n)
@@ -1719,7 +1732,7 @@ GC_set_max_heap_size(GC_word n)
   GC_max_heapsize = n;
 }
 
-word GC_max_retries = 0;
+GC_VAR_ATTR word GC_max_retries = 0;
 
 GC_INNER void
 GC_scratch_recycle_inner(void *ptr, size_t sz)
@@ -1848,10 +1861,12 @@ GC_expand_hp(size_t bytes)
  * in the incremental mode.
  */
 #ifdef GC_ALLOCD_BYTES_PER_FINALIZER
-STATIC word GC_allocd_bytes_per_finalizer = GC_ALLOCD_BYTES_PER_FINALIZER;
+#  define ALLOCD_BYTES_PER_FINALIZER_INIT (GC_ALLOCD_BYTES_PER_FINALIZER)
 #else
-STATIC word GC_allocd_bytes_per_finalizer = 10000;
+#  define ALLOCD_BYTES_PER_FINALIZER_INIT 10000
 #endif
+STATIC GC_VAR_ATTR word GC_allocd_bytes_per_finalizer
+    = ALLOCD_BYTES_PER_FINALIZER_INIT;
 
 GC_API void GC_CALL
 GC_set_allocd_bytes_per_finalizer(GC_word value)
@@ -1865,17 +1880,60 @@ GC_get_allocd_bytes_per_finalizer(void)
   return GC_allocd_bytes_per_finalizer;
 }
 
-GC_INNER GC_bool
-GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
-{
-  static word last_fo_entries, last_bytes_finalized;
+/*
+ * Maximum number of subsequent `GC_collect_or_expand` attempts that make
+ * no progress (i.e. no collection is completed, the heap is not expanded
+ * and the amount of unmapped memory does not change) while the free list
+ * is still empty.  Exceeding this value means something is wrong in the
+ * collector or its usage is incorrect.
+ */
+#define MAX_ALLOCOBJ_STUCK_RETRIES 3
 
+/*
+ * Similar to `MAX_ALLOCOBJ_STUCK_RETRIES` but for the maximum total number
+ * of subsequent attempts, even if every attempt makes some progress.
+ * This is a safety net against endless heap expansion without ever satisfying
+ * the request; the default value is proven to be enough in practice.
+ */
+#ifndef MAX_ALLOCOBJ_RETRIES
+#  define MAX_ALLOCOBJ_RETRIES 100
+#endif
+
+GC_INNER GC_bool
+GC_collect_or_expand(word needed_blocks, unsigned flags,
+                     struct collect_expand_retry_s *p_retry)
+{
+  static GC_VAR_ATTR word last_fo_entries, last_bytes_finalized;
   GC_bool gc_not_stopped = TRUE;
   word blocks_to_get;
   IF_CANCEL(int cancel_state;)
 
   GC_ASSERT(I_HOLD_LOCK());
   GC_ASSERT(GC_is_initialized);
+
+  /*
+   * Allow to repeat the request as long as this function is making progress
+   * (a new collection is completed, the heap is expanded or the amount of
+   * unmapped memory changes).
+   */
+  if (p_retry->stuck_cnt >= MAX_ALLOCOBJ_STUCK_RETRIES
+      || p_retry->total_cnt >= MAX_ALLOCOBJ_RETRIES)
+    ABORT("Too many retries to collect/expand");
+  if (p_retry->prev_gc_no == GC_gc_no
+#ifdef USE_MUNMAP
+      && p_retry->prev_unmapped == GC_unmapped_bytes
+#endif
+      && p_retry->prev_heapsize == GC_heapsize) {
+    p_retry->stuck_cnt++;
+  } else {
+    p_retry->stuck_cnt = 0;
+  }
+  p_retry->prev_gc_no = GC_gc_no;
+#ifdef USE_MUNMAP
+  p_retry->prev_unmapped = GC_unmapped_bytes;
+#endif
+  p_retry->prev_heapsize = GC_heapsize;
+
   DISABLE_CANCEL(cancel_state);
   if (!GC_incremental && !GC_dont_gc
       && ((GC_dont_expand && GC_bytes_allocd > 0)
@@ -1891,10 +1949,10 @@ GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
      * expansion is disabled).
      */
     gc_not_stopped = GC_try_to_collect_inner(
-        GC_bytes_allocd > 0 && (!GC_dont_expand || !retry)
+        GC_bytes_allocd > 0 && (!GC_dont_expand || 0 == p_retry->total_cnt)
             ? GC_default_stop_func
             : GC_never_stop_func);
-    if (gc_not_stopped || !retry) {
+    if (gc_not_stopped || 0 == p_retry->total_cnt) {
       /*
        * Either the collection has not been aborted or this is the
        * first attempt (in a loop).
@@ -1902,6 +1960,7 @@ GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
       last_fo_entries = GC_fo_entries;
       last_bytes_finalized = GC_bytes_finalized;
       RESTORE_CANCEL(cancel_state);
+      p_retry->total_cnt++;
       return TRUE;
     }
   }
@@ -1956,6 +2015,7 @@ GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
     GC_unmap_old(0);
   }
 #endif
+  p_retry->total_cnt++;
   if (!GC_expand_hp_inner(blocks_to_get)
       && (blocks_to_get == needed_blocks
           || !GC_expand_hp_inner(needed_blocks))) {
@@ -1997,9 +2057,8 @@ GC_collect_or_expand(word needed_blocks, unsigned flags, GC_bool retry)
 GC_INNER ptr_t
 GC_allocobj(size_t lg, int kind)
 {
-#define MAX_ALLOCOBJ_RETRIES 3
-  int retry_cnt = 0;
-  void **flh = &GC_obj_kinds[kind].ok_freelist[lg];
+  struct collect_expand_retry_s retry_info;
+  void **flh;
 #ifndef GC_DISABLE_INCREMENTAL
   GC_bool tried_minor = FALSE;
 #endif
@@ -2008,14 +2067,12 @@ GC_allocobj(size_t lg, int kind)
   GC_ASSERT(GC_is_initialized);
   if (UNLIKELY(0 == lg))
     return NULL;
+  GC_ASSERT(lg <= MAXOBJGRANULES);
 
+  flh = &GC_obj_kinds[kind].ok_freelist[lg];
+  BZERO(&retry_info, sizeof(retry_info));
+  /* Only a few iterations happen typically. */
   while (NULL == *flh) {
-    /*
-     * Only a few iterations are expected at most, otherwise something
-     * is wrong in one of the functions called below.
-     */
-    if (retry_cnt > MAX_ALLOCOBJ_RETRIES)
-      ABORT("Too many retries in GC_allocobj");
 #ifndef GC_DISABLE_INCREMENTAL
     if (GC_incremental && GC_time_limit != GC_TIME_UNLIMITED && !GC_dont_gc) {
       /*
@@ -2050,9 +2107,8 @@ GC_allocobj(size_t lg, int kind)
       continue;
     }
 #endif
-    if (UNLIKELY(!GC_collect_or_expand(1, 0 /* `flags` */, retry_cnt > 0)))
+    if (UNLIKELY(!GC_collect_or_expand(1, 0 /* `flags` */, &retry_info)))
       return NULL;
-    retry_cnt++;
   }
   /* Successful allocation; reset failure count. */
   GC_alloc_fail_count = 0;

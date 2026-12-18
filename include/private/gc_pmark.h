@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 2001 by Hewlett-Packard Company. All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -66,7 +66,7 @@ EXTERN_C_BEGIN
 #define ENV(descr) ((descr) >> (GC_DS_TAG_BITS + GC_LOG_MAX_MARK_PROCS))
 #define MAX_ENV (((word)1 << (BITMAP_BITS - GC_LOG_MAX_MARK_PROCS)) - 1)
 
-GC_EXTERN unsigned GC_n_mark_procs;
+GC_EXTERN GC_VAR_ATTR unsigned GC_n_mark_procs;
 
 /* Number of mark stack entries to discard on overflow. */
 #define GC_MARK_STACK_DISCARDS (INITIAL_MARK_STACK_SIZE / 8)
@@ -396,6 +396,7 @@ GC_ms_push_contents_hdr(ptr_t current, hdr *hhdr, mse *mark_stack_top,
  * maintain a cache for the block address to header mapping, we prefetch
  * when an object is "grayed", etc.
  */
+GC_ATTR_NO_SANITIZE_ADDR_DECL
 GC_INNER mse *GC_mark_from(mse *mark_stack_top, const mse *mark_stack,
                            mse *mark_stack_limit);
 

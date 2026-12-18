@@ -2,7 +2,7 @@
  * Copyright 1988, 1989 Hans-J. Boehm, Alan J. Demers
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996 by Silicon Graphics.  All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -167,29 +167,66 @@ GC_scratch_alloc(size_t bytes)
 static hdr *
 alloc_hdr(void)
 {
-  hdr *result;
+  hdr *result = GC_hdr_free_list;
 
   GC_ASSERT(I_HOLD_LOCK());
-  if (NULL == GC_hdr_free_list) {
+  if (NULL == result) {
     result = (hdr *)GC_scratch_alloc(sizeof(hdr));
+    if (LIKELY(result != NULL))
+      result->hb_valid_ds_bitmap = NULL;
   } else {
-    result = GC_hdr_free_list;
     GC_hdr_free_list = (hdr *)result->hb_next;
   }
   return result;
 }
 
+GC_INNER GC_bool
+GC_alloc_valid_ds_bitmap(hdr *hhdr)
+{
+  valid_ds_bitmap_t *bitmap = GC_free_valid_ds_bitmap_pool;
+
+  GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(NULL == hhdr->hb_valid_ds_bitmap);
+  if (bitmap != NULL) {
+    GC_free_valid_ds_bitmap_pool = bitmap->next;
+    bitmap->next = NULL; /*< the rest of `bitmap` is already cleared */
+  } else {
+    bitmap = (valid_ds_bitmap_t *)GC_scratch_alloc(sizeof(valid_ds_bitmap_t));
+    if (UNLIKELY(NULL == bitmap))
+      return FALSE;
+    BZERO(bitmap, sizeof(valid_ds_bitmap_t));
+  }
+  hhdr->hb_valid_ds_bitmap = bitmap;
+  return TRUE;
+}
+
+GC_INNER void
+GC_free_valid_ds_bitmap(hdr *hhdr)
+{
+  valid_ds_bitmap_t *bitmap = hhdr->hb_valid_ds_bitmap;
+
+  GC_ASSERT(I_HOLD_LOCK());
+  if (NULL == bitmap)
+    return; /*< was not allocated */
+
+  BZERO(bitmap, sizeof(valid_ds_bitmap_t));
+  bitmap->next = GC_free_valid_ds_bitmap_pool;
+  GC_free_valid_ds_bitmap_pool = bitmap;
+  hhdr->hb_valid_ds_bitmap = NULL;
+}
+
 GC_INLINE void
 free_hdr(hdr *hhdr)
 {
+  GC_ASSERT(NULL == hhdr->hb_valid_ds_bitmap);
   hhdr->hb_next = (struct hblk *)GC_hdr_free_list;
   GC_hdr_free_list = hhdr;
 }
 
 #ifdef COUNT_HDR_CACHE_HITS
 /* Used for debugging/profiling (the symbols are externally visible). */
-word GC_hdr_cache_hits = 0;
-word GC_hdr_cache_misses = 0;
+GC_VAR_ATTR word GC_hdr_cache_hits = 0;
+GC_VAR_ATTR word GC_hdr_cache_misses = 0;
 #endif
 
 GC_INNER void
@@ -276,6 +313,12 @@ GC_install_header(const struct hblk *h)
   if (UNLIKELY(!get_index(ADDR(h))))
     return NULL;
 
+  /*
+   * This function and the friends below are the ones where a block-to-header
+   * mapping is created or destroyed; see `INVALIDATE_HDR_CACHE` definition.
+   */
+  INVALIDATE_HDR_CACHE();
+
   result = alloc_hdr();
   if (LIKELY(result != NULL)) {
     GC_ASSERT(!IS_FORWARDING_ADDR_OR_NIL(result));
@@ -302,6 +345,7 @@ GC_install_counts(struct hblk *h, size_t sz /* bytes */)
   if (!get_index(ADDR(h) + sz - 1))
     return FALSE;
 
+  INVALIDATE_HDR_CACHE();
   GC_ASSERT(!IS_FORWARDING_ADDR_OR_NIL(HDR(h)));
   for (hbp = h + 1; ADDR_LT((ptr_t)hbp, (ptr_t)h + sz); hbp++) {
     word i = (word)HBLK_PTR_DIFF(hbp, h);
@@ -315,6 +359,8 @@ GC_INNER void
 GC_remove_header(const struct hblk *h)
 {
   hdr **ha;
+
+  INVALIDATE_HDR_CACHE();
   GET_HDR_ADDR(h, ha);
   free_hdr(*ha);
   *ha = NULL;
@@ -327,6 +373,8 @@ GC_remove_counts(const struct hblk *h, size_t sz /* bytes */)
 
   if (sz <= HBLKSIZE)
     return;
+
+  INVALIDATE_HDR_CACHE();
   if (NULL == HDR(h + 1)) {
 #ifdef GC_ASSERTIONS
     for (hbp = h + 2; ADDR_LT((ptr_t)hbp, (ptr_t)h + sz); hbp++) {

@@ -5,7 +5,7 @@
  * Copyright (c) 1999 by Hewlett-Packard Company.  All rights reserved.
  * Copyright (c) 2007 Free Software Foundation, Inc.
  * Copyright (c) 2000-2011 by Hewlett-Packard Development Company.
- * Copyright (c) 2009-2025 Ivan Maidanski
+ * Copyright (c) 2009-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -101,7 +101,7 @@ GC_API GC_VERSION_VAL_T GC_CALL GC_get_version(void);
  * at startup.  `GC_get_gc_no()` is unsynchronized, so it requires
  * `GC_call_with_reader_lock()` to avoid data race on multiprocessors.
  */
-GC_API GC_ATTR_DEPRECATED GC_word GC_gc_no;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_word GC_gc_no;
 GC_API GC_word GC_CALL GC_get_gc_no(void);
 
 #ifdef GC_THREADS
@@ -152,7 +152,7 @@ GC_API void GC_CALL GC_set_markers_count(unsigned);
  * avoid data race.
  */
 typedef void *(GC_CALLBACK *GC_oom_func)(size_t /* `bytes_requested` */);
-GC_API GC_ATTR_DEPRECATED GC_oom_func GC_oom_fn;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_oom_func GC_oom_fn;
 GC_API void GC_CALL GC_set_oom_fn(GC_oom_func) GC_ATTR_NONNULL(1);
 GC_API GC_oom_func GC_CALL GC_get_oom_fn(void);
 
@@ -163,7 +163,7 @@ GC_API GC_oom_func GC_CALL GC_get_oom_fn(void);
  * case of the getter).
  */
 typedef void(GC_CALLBACK *GC_on_heap_resize_proc)(GC_word /* new_size */);
-GC_API GC_ATTR_DEPRECATED GC_on_heap_resize_proc GC_on_heap_resize;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_on_heap_resize_proc GC_on_heap_resize;
 GC_API void GC_CALL GC_set_on_heap_resize(GC_on_heap_resize_proc);
 GC_API GC_on_heap_resize_proc GC_CALL GC_get_on_heap_resize(void);
 
@@ -191,7 +191,8 @@ typedef enum {
   GC_EVENT_PRE_START_WORLD,  /*< begin restarting world */
   GC_EVENT_POST_START_WORLD, /*< end restarting world */
   GC_EVENT_THREAD_SUSPENDED,
-  GC_EVENT_THREAD_UNSUSPENDED
+  GC_EVENT_THREAD_UNSUSPENDED,
+  GC_EVENT_MARK_ABANDON
 } GC_EventType;
 
 /**
@@ -227,7 +228,7 @@ GC_API GC_on_thread_event_proc GC_CALL GC_get_on_thread_event(void);
  * The mode is supported only if the library has been compiled without
  * `NO_FIND_LEAK` macro defined.
  */
-GC_API GC_ATTR_DEPRECATED int GC_find_leak;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_find_leak;
 GC_API void GC_CALL GC_set_find_leak(int);
 GC_API int GC_CALL GC_get_find_leak(void);
 
@@ -245,7 +246,7 @@ GC_API int GC_CALL GC_get_find_leak(void);
  * at least heap block size).
  */
 #if !defined(GC_BUILD) || !defined(NO_ALL_INTERIOR_POINTERS)
-GC_API GC_ATTR_DEPRECATED int GC_all_interior_pointers;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_all_interior_pointers;
 #endif
 GC_API void GC_CALL GC_set_all_interior_pointers(int);
 GC_API int GC_CALL GC_get_all_interior_pointers(void);
@@ -256,7 +257,7 @@ GC_API int GC_CALL GC_get_all_interior_pointers(void);
  * the `FINALIZE_ON_DEMAND` macro is defined when the collector is built.
  * The setter and the getter are unsynchronized.
  */
-GC_API GC_ATTR_DEPRECATED int GC_finalize_on_demand;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_finalize_on_demand;
 GC_API void GC_CALL GC_set_finalize_on_demand(int);
 GC_API int GC_CALL GC_get_finalize_on_demand(void);
 
@@ -267,7 +268,7 @@ GC_API int GC_CALL GC_get_finalize_on_demand(void);
  * Enables `GC_register_finalizer_unreachable()` to work correctly.
  * The setter and the getter are unsynchronized.
  */
-GC_API GC_ATTR_DEPRECATED int GC_java_finalization;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_java_finalization;
 GC_API void GC_CALL GC_set_java_finalization(int);
 GC_API int GC_CALL GC_get_java_finalization(void);
 
@@ -280,7 +281,8 @@ GC_API int GC_CALL GC_get_java_finalization(void);
  * acquire the allocator lock (in the reader mode in case of the getter).
  */
 typedef void(GC_CALLBACK *GC_finalizer_notifier_proc)(void);
-GC_API GC_ATTR_DEPRECATED GC_finalizer_notifier_proc GC_finalizer_notifier;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_finalizer_notifier_proc
+    GC_finalizer_notifier;
 GC_API void GC_CALL GC_set_finalizer_notifier(GC_finalizer_notifier_proc);
 GC_API GC_finalizer_notifier_proc GC_CALL GC_get_finalizer_notifier(void);
 
@@ -294,10 +296,12 @@ GC_API GC_finalizer_notifier_proc GC_CALL GC_get_finalizer_notifier(void);
 typedef void(GC_CALLBACK *GC_valid_ptr_print_proc_t)(void *);
 typedef void(GC_CALLBACK *GC_same_obj_print_proc_t)(void * /* `p` */,
                                                     void * /* `q` */);
-GC_API GC_ATTR_DEPRECATED GC_same_obj_print_proc_t GC_same_obj_print_proc;
-GC_API GC_ATTR_DEPRECATED GC_valid_ptr_print_proc_t
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_same_obj_print_proc_t
+    GC_same_obj_print_proc;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_valid_ptr_print_proc_t
     GC_is_valid_displacement_print_proc;
-GC_API GC_ATTR_DEPRECATED GC_valid_ptr_print_proc_t GC_is_visible_print_proc;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_valid_ptr_print_proc_t
+    GC_is_visible_print_proc;
 GC_API void GC_CALL GC_set_same_obj_print_proc(GC_same_obj_print_proc_t)
     GC_ATTR_NONNULL(1);
 GC_API GC_same_obj_print_proc_t GC_CALL GC_get_same_obj_print_proc(void);
@@ -318,17 +322,17 @@ GC_API GC_valid_ptr_print_proc_t GC_CALL GC_get_is_visible_print_proc(void);
  * `GC_dont_gc` variable is deprecated.  To check whether collections
  * are disabled, `GC_is_disabled()` is preferred for new code.
  */
-GC_API
-#ifndef GC_DONT_GC
-GC_ATTR_DEPRECATED
+#ifdef GC_DONT_GC
+GC_API GC_VAR_ATTR int GC_dont_gc;
+#else
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_dont_gc;
 #endif
-int GC_dont_gc;
 
 /**
  * Do not expand the heap unless explicitly requested or forced to.
  * The setter and the getter are unsynchronized.
  */
-GC_API GC_ATTR_DEPRECATED int GC_dont_expand;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_dont_expand;
 GC_API void GC_CALL GC_set_dont_expand(int);
 GC_API int GC_CALL GC_get_dont_expand(void);
 
@@ -340,7 +344,7 @@ GC_API int GC_CALL GC_get_dont_expand(void);
  * lower collection frequencies, and hence fewer instructions executed in
  * the collector.
  */
-GC_API GC_ATTR_DEPRECATED int GC_use_entire_heap;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_use_entire_heap;
 
 /**
  * Number of partial collections between full collections.  Matters only
@@ -352,7 +356,7 @@ GC_API GC_ATTR_DEPRECATED int GC_use_entire_heap;
  * of the getter) is required to avoid data race (if the value is
  * modified after the collector is put into the multi-threaded mode).
  */
-GC_API GC_ATTR_DEPRECATED int GC_full_freq;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_full_freq;
 GC_API void GC_CALL GC_set_full_freq(int);
 GC_API int GC_CALL GC_get_full_freq(void);
 
@@ -365,7 +369,7 @@ GC_API int GC_CALL GC_get_full_freq(void);
  * data race (if the value is modified after the collector is put into the
  * multi-threaded mode).
  */
-GC_API GC_ATTR_DEPRECATED GC_word GC_non_gc_bytes;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_word GC_non_gc_bytes;
 GC_API void GC_CALL GC_set_non_gc_bytes(GC_word);
 GC_API GC_word GC_CALL GC_get_non_gc_bytes(void);
 
@@ -378,7 +382,7 @@ GC_API GC_word GC_CALL GC_get_non_gc_bytes(void);
  * this may also prevent registration of the main data segment as a part
  * of the root set.)  The setter and the getter are unsynchronized.
  */
-GC_API GC_ATTR_DEPRECATED int GC_no_dls;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_no_dls;
 GC_API void GC_CALL GC_set_no_dls(int);
 GC_API int GC_CALL GC_get_no_dls(void);
 
@@ -397,7 +401,7 @@ GC_API int GC_CALL GC_get_no_dls(void);
  * after the collector is put into the multi-threaded mode).
  * In GC v7.1 and before, the setter returned the old value.
  */
-GC_API GC_ATTR_DEPRECATED GC_word GC_free_space_divisor;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_word GC_free_space_divisor;
 GC_API void GC_CALL GC_set_free_space_divisor(GC_word);
 GC_API GC_word GC_CALL GC_get_free_space_divisor(void);
 
@@ -409,7 +413,7 @@ GC_API GC_word GC_CALL GC_get_free_space_divisor(void);
  * avoid data race (if the value is modified after the collector is put
  * into the multi-threaded mode).
  */
-GC_API GC_ATTR_DEPRECATED GC_word GC_max_retries;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED GC_word GC_max_retries;
 GC_API void GC_CALL GC_set_max_retries(GC_word);
 GC_API GC_word GC_CALL GC_get_max_retries(void);
 
@@ -424,7 +428,7 @@ GC_API GC_word GC_CALL GC_get_max_retries(void);
  * should use `GC_set_stackbottom()`, `GC_get_stack_base()`,
  * `GC_call_with_gc_active()` and `GC_register_my_thread()` instead.
  */
-GC_API GC_ATTR_DEPRECATED char *GC_stackbottom;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED char *GC_stackbottom;
 
 /**
  * Do not collect as part of the collector initialization.  Should be
@@ -434,7 +438,7 @@ GC_API GC_ATTR_DEPRECATED char *GC_stackbottom;
  * external locking is needed since the value is accessed at the collector
  * initialization only).
  */
-GC_API GC_ATTR_DEPRECATED int GC_dont_precollect;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED int GC_dont_precollect;
 GC_API void GC_CALL GC_set_dont_precollect(int);
 GC_API int GC_CALL GC_get_dont_precollect(void);
 
@@ -452,7 +456,7 @@ GC_API int GC_CALL GC_get_dont_precollect(void);
  * of the nanosecond part of the time limit (it is zero unless ever set
  * by `GC_set_time_limit_tv()` call).
  */
-GC_API GC_ATTR_DEPRECATED unsigned long GC_time_limit;
+GC_API GC_VAR_ATTR GC_ATTR_DEPRECATED unsigned long GC_time_limit;
 #define GC_TIME_UNLIMITED 999999
 GC_API void GC_CALL GC_set_time_limit(unsigned long);
 GC_API unsigned long GC_CALL GC_get_time_limit(void);
@@ -830,8 +834,9 @@ GC_API int GC_CALL GC_is_heap_ptr(const void *);
  * Given a pointer to the base of an object, return its size in bytes.
  * (For small objects this also happens to work from interior pointers,
  * but that should not be relied upon.)  The returned size may be slightly
- * larger than what was originally requested.  The argument may be `NULL`
- * (causing 0 to be returned).
+ * larger than the actual size of the object (the returned value may include
+ * the size of the object debug header, an extra byte past end of the object,
+ * etc.).  The argument may be `NULL` (causing 0 to be returned).
  */
 GC_API size_t GC_CALL GC_size(const void * /* `obj` */);
 
@@ -1253,6 +1258,7 @@ GC_API int GC_CALL GC_get_mprotect_vdb_allowed(void);
 
 #define GC_VDB_PROC 0x20
 #define GC_VDB_SOFT 0x40
+#define GC_VDB_UFFDWP 0x80
 
 /**
  * Get the list of available VDB (virtual dirty bits) techniques.
@@ -2103,15 +2109,14 @@ GC_API void *GC_CALL GC_call_with_stack_base(GC_stack_base_func /* fn */,
  */
 GC_API void GC_CALL GC_start_mark_threads(void);
 
-#if defined(GC_DARWIN_THREADS) || defined(GC_WIN32_THREADS)
+#ifdef GC_WIN32_THREADS
 /**
- * Use implicit thread registration and processing (via Win32 `DllMain`
- * or Darwin `task_threads`).  Deprecated.  Must be called before
- * `GC_INIT()` and other GC routines (or, at least, before going
- * multi-threaded).  Performs the collector initialization.  Should be
- * avoided if `GC_pthread_create`, `GC_beginthreadex` (or `GC_CreateThread`),
- * or `GC_register_my_thread` could be used instead.  Disables parallelized
- * garbage collection on Win32.
+ * Use implicit threads registration and processing on Win32 via `DllMain`.
+ * Should be called before `GC_INIT()` and other GC routines (or, at least,
+ * before going multi-threaded).  Performs the collector initialization.
+ * Should be avoided if `GC_beginthreadex` (or `GC_CreateThread`), or
+ * `GC_register_my_thread` could be used instead.  Disables parallelized
+ * garbage collection.
  */
 GC_API void GC_CALL GC_use_threads_discovery(void);
 #endif
@@ -2171,8 +2176,8 @@ GC_API void GC_CALL GC_allow_register_threads(void);
  * creation function.  Nonetheless, thread cleanup routines (e.g.,
  * `pthreads` key destructor) typically require manual thread
  * registering (and unregistering) if pointers to GC-allocated objects
- * are manipulated inside.  It is also always done implicitly on some
- * platforms if `GC_use_threads_discovery()` is called at start-up.
+ * are manipulated inside.  It is also always done implicitly on Win32
+ * platform if `GC_use_threads_discovery()` is called at start-up.
  * Except for the latter case, the explicit call is normally required
  * for threads created by third-party libraries.  A manually registered
  * thread requires manual unregistering.  Returns `GC_SUCCESS` on

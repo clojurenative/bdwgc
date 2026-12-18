@@ -18,6 +18,7 @@
 
 #include "gc.h"
 #include "gc/cord.h"
+#include "gc/ec.h"
 
 /*
  * This is a very incomplete test of the cord package.  It knows about
@@ -446,6 +447,8 @@ test_printf(void)
   short s = (short)-1;
   CORD x;
   int res;
+  size_t size_count = 0;
+  unsigned u_cnt = 0;
 
   if (CORD_sprintf(&result, "%7.2f%ln", 3.14159F, &l) != 7)
     ABORT("CORD_sprintf failed 1");
@@ -496,6 +499,24 @@ test_printf(void)
   } else {
     (void)CORD_printf("printf lacks support of 'z' modifier\n");
   }
+
+  /* Exercise extra conversions, variable widths, large buffers and errors. */
+  if (CORD_sprintf(&result, "%*.*r", 8, 3, x) != 8
+      || CORD_cmp(CORD_substr(result, 4, 4), " abc") != 0)
+    ABORT("CORD_sprintf variable cord width/precision failed");
+  if (CORD_sprintf(&result, "%5c%5s%p", 'x', "yz", (void *)&result) <= 0)
+    ABORT("CORD_sprintf char/string/pointer conversion failed");
+  if (CORD_sprintf(&result, "%i %o %X %e %E %g %G", -12, 9U, 0xabU, 1.25, 2.5,
+                   3.75, 4.5)
+      <= 0)
+    ABORT("CORD_sprintf numeric conversion failed");
+  if (CORD_sprintf(&result, "abc%n%zn", &u_cnt, &size_count) != 3 || u_cnt != 3
+      || size_count != 3)
+    ABORT("CORD_sprintf count conversion failed");
+  if (CORD_sprintf(&result, "%300d", 42) != 300 || CORD_len(result) != 300)
+    ABORT("CORD_sprintf large buffer conversion failed");
+  if (CORD_sprintf(&result, "%") != -1 || CORD_sprintf(&result, "%q") != -1)
+    ABORT("CORD_sprintf invalid format handling failed");
 
   /* TODO: Better test CORD_[v][f]printf. */
   (void)CORD_printf(CORD_EMPTY);
@@ -848,6 +869,59 @@ test_vsprintf(void)
 }
 
 static void
+test_extensible_binary(void)
+{
+  static const size_t lengths[] = { 0, 1, 7, 127, 128, 129, 300, 1024 };
+  size_t length_index;
+  unsigned pattern;
+
+  for (length_index = 0; length_index < sizeof(lengths) / sizeof(lengths[0]);
+       ++length_index) {
+    size_t len = lengths[length_index];
+
+    for (pattern = 0; pattern < 5; ++pattern) {
+      CORD_ec ec;
+      CORD result;
+      char expected[1024];
+      const char *actual;
+      size_t i;
+
+      CORD_ec_init(ec);
+      for (i = 0; i < len; ++i) {
+        char c = (char)('a' + i % 26);
+
+        if ((pattern == 1 && i == 0) || (pattern == 2 && i == len / 2)
+            || (pattern == 3 && i == len - 1) || (pattern == 4 && i % 37 == 0))
+          c = '\0';
+        expected[i] = c;
+        CORD_ec_append(ec, c);
+      }
+      result = CORD_ec_to_cord(ec);
+      if (CORD_len(result) != len)
+        ABORT("extensible cord has incorrect length");
+      actual = CORD_to_char_star(result);
+      if (memcmp(actual, expected, len) != 0 || actual[len] != '\0')
+        ABORT("extensible cord lost binary data");
+      /* Reusing the staging buffer must not alter a retained cord. */
+      CORD_ec_flush_buf(ec);
+      CORD_ec_append(ec, 'z');
+      if (CORD_len(CORD_ec_to_cord(ec)) != len + 1)
+        ABORT("reused extensible cord has incorrect length");
+      GC_gcollect();
+      result = CORD_balance(CORD_cat(result, "tail"));
+      if (CORD_len(result) != len + 4)
+        ABORT("concatenated extensible cord has incorrect length");
+      for (i = 0; i < len; ++i) {
+        if (CORD_fetch(result, i) != expected[i])
+          ABORT("balanced extensible cord lost binary data");
+      }
+      if (CORD_cmp(CORD_substr(result, len, 4), "tail") != 0)
+        ABORT("extensible cord lost appended tail");
+    }
+  }
+}
+
+static void
 test_dump(void)
 {
 #ifndef TEST_COVERAGE
@@ -886,6 +960,7 @@ main(void)
   test_substr();
   test_vsprintf();
   test_dump();
+  test_extensible_binary();
 
   GC_gcollect(); /*< to close `f2` before the file removal */
   if (remove(FNAME2) != 0) {

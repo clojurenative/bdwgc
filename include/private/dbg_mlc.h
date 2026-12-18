@@ -3,6 +3,7 @@
  * Copyright (c) 1991-1995 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1997 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999 by Hewlett-Packard Company.  All rights reserved.
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -216,7 +217,7 @@ GC_INNER void GC_print_all_smashed_proc(void);
 #endif /* !SHORT_DBG_HDRS */
 
 #if defined(KEEP_BACK_PTRS) || defined(MAKE_BACK_GRAPH)
-#  if defined(SHORT_DBG_HDRS) && !defined(CPPCHECK)
+#  ifdef SHORT_DBG_HDRS
 #    error Non-ptr stored in object results in GC_HAS_DEBUG_INFO malfunction
 /* We may mistakenly conclude that base has a debugging wrapper. */
 #  endif

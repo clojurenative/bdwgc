@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1998-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999 by Hewlett-Packard Company. All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -18,10 +18,11 @@
 #include "private/gc_priv.h"
 
 #ifdef GC_USE_ENTIRE_HEAP
-int GC_use_entire_heap = TRUE;
+#  define USE_ENTIRE_HEAP_INIT TRUE
 #else
-int GC_use_entire_heap = FALSE;
+#  define USE_ENTIRE_HEAP_INIT FALSE
 #endif
+GC_VAR_ATTR int GC_use_entire_heap = USE_ENTIRE_HEAP_INIT;
 
 /*
  * Free heap blocks are kept on one of several free lists, depending on
@@ -58,7 +59,7 @@ int GC_use_entire_heap = FALSE;
 #ifndef GC_GCJ_SUPPORT
 STATIC
 #endif
-struct hblk *GC_hblkfreelist[N_HBLK_FLS + 1] = { NULL };
+GC_VAR_ATTR struct hblk *GC_hblkfreelist[N_HBLK_FLS + 1] = { NULL };
 
 GC_API void GC_CALL
 GC_iterate_free_hblks(GC_walk_free_blk_fn fn, void *client_data)
@@ -78,7 +79,7 @@ GC_iterate_free_hblks(GC_walk_free_blk_fn fn, void *client_data)
 #ifndef GC_GCJ_SUPPORT
 STATIC
 #endif
-word GC_free_bytes[N_HBLK_FLS + 1] = { 0 };
+GC_VAR_ATTR word GC_free_bytes[N_HBLK_FLS + 1] = { 0 };
 
 #ifndef GC_NO_DEINIT
 GC_INNER void
@@ -329,6 +330,19 @@ GC_dump_regions(void)
 }
 #endif /* !NO_DEBUGGING */
 
+/* Setup `hhdr` to make it look like a valid block. */
+static void
+setup_fake_header(hdr *hhdr)
+{
+  GC_ASSERT(NULL == hhdr->hb_valid_ds_bitmap);
+  hhdr->hb_sz = HBLKSIZE;
+  hhdr->hb_descr = 0;
+#ifndef MARK_BIT_PER_OBJ
+  hhdr->hb_flags |= LARGE_BLOCK;
+  hhdr->hb_map = NULL;
+#endif
+}
+
 /*
  * Initialize `hhdr` for a `block` containing the indicated size
  * `lb_adjusted` and `kind` of objects.  Return `FALSE` on failure.
@@ -339,8 +353,10 @@ setup_header(hdr *hhdr, struct hblk *block, size_t lb_adjusted, int kind,
 {
   const struct obj_kind *ok;
   word descr;
+  size_t lg;
 
   GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(NULL == hhdr->hb_valid_ds_bitmap);
   GC_ASSERT(lb_adjusted >= ALIGNMENT);
 #ifndef MARK_BIT_PER_OBJ
   if (lb_adjusted > MAXOBJBYTES)
@@ -373,6 +389,7 @@ setup_header(hdr *hhdr, struct hblk *block, size_t lb_adjusted, int kind,
     descr += lb_adjusted;
   hhdr->hb_descr = descr;
 
+  lg = BYTES_TO_GRANULES(lb_adjusted);
 #ifdef MARK_BIT_PER_OBJ
   /*
    * Set `hb_inv_sz` as portably as possible.  We set it to the smallest
@@ -400,25 +417,22 @@ setup_header(hdr *hhdr, struct hblk *block, size_t lb_adjusted, int kind,
     hhdr->hb_inv_sz = inv_sz;
   }
 #else
-  {
-    size_t lg = BYTES_TO_GRANULES(lb_adjusted);
-
-    if (UNLIKELY(!GC_add_map_entry(lg))) {
-      /* Make it look like a valid block. */
-      hhdr->hb_sz = HBLKSIZE;
-      hhdr->hb_descr = 0;
-      hhdr->hb_flags |= LARGE_BLOCK;
-      hhdr->hb_map = NULL;
-      return FALSE;
-    }
-#  ifdef LINT2
-    if (lg > MAXOBJGRANULES && (hhdr->hb_flags & LARGE_BLOCK) == 0)
-      ABORT("Invalid GC_obj_map index");
-#  endif
-    hhdr->hb_map = GC_obj_map[(hhdr->hb_flags & LARGE_BLOCK) != 0 ? 0 : lg];
+  if (UNLIKELY(!GC_add_map_entry(lg))) {
+    setup_fake_header(hhdr);
+    return FALSE;
   }
+#  ifdef LINT2
+  if (lg > MAXOBJGRANULES && (hhdr->hb_flags & LARGE_BLOCK) == 0)
+    ABORT("Invalid GC_obj_map index");
+#  endif
+  hhdr->hb_map = GC_obj_map[(hhdr->hb_flags & LARGE_BLOCK) != 0 ? 0 : lg];
 #endif
 
+  if (IS_INDIR_PER_OBJ_DESCR(descr) && lg <= MAXOBJGRANULES
+      && UNLIKELY(!GC_alloc_valid_ds_bitmap(hhdr))) {
+    setup_fake_header(hhdr);
+    return FALSE;
+  }
   /* Clear mark bits. */
   GC_clear_hdr_marks(hhdr);
 
@@ -511,6 +525,7 @@ GC_add_to_fl(struct hblk *h, hdr *hhdr)
   size_t index = GC_hblk_fl_from_blocks(divHBLKSZ(hhdr->hb_sz));
   struct hblk *second = GC_hblkfreelist[index];
 
+  GC_ASSERT(NULL == hhdr->hb_valid_ds_bitmap);
 #if defined(GC_ASSERTIONS) && !defined(USE_MUNMAP) && !defined(CHERI_PURECAP)
   {
     const struct hblk *next = (struct hblk *)((ptr_t)h + hhdr->hb_sz);
@@ -901,6 +916,15 @@ GC_allochblk(size_t lb_adjusted, int kind,
     ++start_list;
   }
   for (; start_list <= split_limit; ++start_list) {
+    /*
+     * Skip empty free lists without a call.  After a collection that freed
+     * most blocks, these are coalesced into a few large ones, so allocating
+     * a single block would otherwise call `GC_allochblk_nth()` for each
+     * of the (mostly empty) lists in between.
+     */
+    if (LIKELY(NULL == GC_hblkfreelist[start_list]))
+      continue;
+
     result = GC_allochblk_nth(lb_adjusted, kind, flags, start_list, may_split,
                               align_m1);
     if (result != NULL)
@@ -994,7 +1018,8 @@ drop_hblk_in_chunks(size_t n, struct hblk *hbp, hdr *hhdr)
 }
 #endif /* !NO_BLACK_LISTING */
 
-#if defined(MPROTECT_VDB) && defined(DONT_PROTECT_PTRFREE)
+#if (defined(MPROTECT_VDB) || defined(UFFDWP_VDB)) \
+    && defined(DONT_PROTECT_PTRFREE)
 static GC_bool
 is_hblks_mix_in_page(struct hblk *hbp, GC_bool is_ptrfree)
 {
@@ -1021,7 +1046,7 @@ is_hblks_mix_in_page(struct hblk *hbp, GC_bool is_ptrfree)
   /* All blocks are free. */
   return FALSE;
 }
-#endif /* MPROTECT_VDB && DONT_PROTECT_PTRFREE */
+#endif
 
 /*
  * The same as `GC_allochblk`, but with search restricted to the
@@ -1075,15 +1100,24 @@ retry:
         continue;
     }
 
-#if defined(MPROTECT_VDB) && defined(DONT_PROTECT_PTRFREE)
+#if (defined(MPROTECT_VDB) || defined(UFFDWP_VDB)) \
+    && defined(DONT_PROTECT_PTRFREE)
     /*
      * Avoid write-protecting pointer-free blocks (only the case
      * if page size is larger than the block size).
      */
     GC_ASSERT(GC_page_size != 0);
     if (GC_page_size != HBLKSIZE
+#  ifdef UFFDWP_VDB
+        /*
+         * Either the incremental mode is not enabled yet, or it is based
+         * on `mprotect` or `userfaultfd`.
+         */
+        && !GC_manual_vdb
+#  else
         && (!GC_incremental /*< not enabled yet */
-            || GC_incremental_protection_needs() != GC_PROTECTS_NONE)
+            || GC_is_mprotect_vdb())
+#  endif
         && is_hblks_mix_in_page(hbp, kind == PTRFREE))
       continue;
 #endif
@@ -1189,15 +1223,10 @@ retry:
 
   /* Set up the header. */
   GC_ASSERT(HDR(hbp) == hhdr);
-#ifdef MARK_BIT_PER_OBJ
-  (void)setup_header(hhdr, hbp, lb_adjusted, kind, flags);
-  /* Result is always `TRUE`, not checked to avoid a cppcheck warning. */
-#else
   if (UNLIKELY(!setup_header(hhdr, hbp, lb_adjusted, kind, flags))) {
     GC_remove_counts(hbp, size_needed);
     return NULL; /*< ditto */
   }
-#endif
 
 #ifndef GC_DISABLE_INCREMENTAL
   /*
@@ -1245,7 +1274,15 @@ GC_freehblk(struct hblk *hbp)
   hdr *hhdr, *prevhdr, *nexthdr;
   size_t size;
 
+  /*
+   * This block is about to become free.  Although `GC_remove_counts()`
+   * invalidates the cache too, that invalidation is conceptually for
+   * a different reason: the block-to-header mapping is being removed.
+   */
+  INVALIDATE_HDR_CACHE();
+
   GET_HDR(hbp, hhdr);
+  GC_ASSERT(NULL == hhdr->hb_valid_ds_bitmap);
   size = HBLKSIZE * OBJ_SZ_TO_BLOCKS(hhdr->hb_sz);
   if ((size & SIZET_SIGNB) != 0) {
     /*

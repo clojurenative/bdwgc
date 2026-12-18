@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#ifdef DONT_INCLUDE_LEAK_DETECTOR /*< for CPPCHECK */
+#ifdef DONT_INCLUDE_LEAK_DETECTOR /*< for `CPPCHECK` */
 #  include <string.h>
 #  ifdef GC_REQUIRE_WCSDUP
 #    include <wchar.h>
@@ -39,6 +39,38 @@ GC_API void *reallocf(void *p, size_t lb);
       exit(69);                           \
     }                                     \
   } while (0)
+
+/* Copied from `gc_priv.h` file. */
+#ifndef GC_ATTR_NOINLINE
+#  if GC_GNUC_PREREQ(4, 0)
+#    define GC_ATTR_NOINLINE __attribute__((__noinline__))
+#  elif defined(_MSC_VER) && _MSC_VER >= 1400
+#    define GC_ATTR_NOINLINE __declspec(noinline)
+#  else
+#    define GC_ATTR_NOINLINE /*< empty */
+#  endif
+#endif
+
+/* Leak one `malloc()` and one `GC_malloc()` object. */
+static void GC_ATTR_NOINLINE
+make_leak(void)
+{
+  char *p1 = (char *)malloc(123);
+  char *p2 = (char *)GC_malloc(137);
+
+  CHECK_OUT_OF_MEMORY(p1);
+  CHECK_OUT_OF_MEMORY(p2);
+  p1[0] = 42;
+  p2[0] = 43;
+}
+
+static void GC_ATTR_NOINLINE
+clear_stack(void)
+{
+  volatile char buf[16384];
+
+  memset((/* no volatile */ char *)buf, 0, sizeof(buf));
+}
 
 int
 main(void)
@@ -143,6 +175,8 @@ main(void)
     CHECK_OUT_OF_MEMORY(p[0]);
   }
 #endif
+  make_leak();
+  clear_stack();
 #ifndef DONT_INCLUDE_LEAK_DETECTOR
   CHECK_LEAKS();
   CHECK_LEAKS();

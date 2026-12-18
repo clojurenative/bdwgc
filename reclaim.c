@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1996 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999-2004 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2009-2025 Ivan Maidanski
+ * Copyright (c) 2009-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -147,13 +147,14 @@ GC_default_print_heap_obj_proc(ptr_t p)
                                          : "composite");
 }
 
-GC_INNER void (*GC_print_heap_obj)(ptr_t p) = GC_default_print_heap_obj_proc;
+GC_INNER GC_VAR_ATTR void (*GC_print_heap_obj)(ptr_t p)
+    = GC_default_print_heap_obj_proc;
 
 #if !defined(NO_FIND_LEAK) || !defined(SHORT_DBG_HDRS)
 GC_INNER void
 GC_print_all_errors(void)
 {
-  static GC_bool printing_errors = FALSE;
+  static GC_VAR_ATTR GC_bool printing_errors;
   GC_bool have_errors;
 #  ifndef NO_FIND_LEAK
   unsigned i, n_leaked;
@@ -192,14 +193,18 @@ GC_print_all_errors(void)
     GC_err_printf("Found %u leaked objects:\n", n_leaked);
     have_errors = TRUE;
   }
-  for (i = 0; i < n_leaked; i++) {
-    ptr_t p = leaked[i];
-
 #    ifndef SKIP_LEAKED_OBJECTS_PRINTING
-    GC_print_heap_obj(p);
+  for (i = 0; i < n_leaked; i++)
+    GC_print_heap_obj(leaked[i]);
 #    endif
-    GC_free(p);
-  }
+  /*
+   * Free the objects in the reverse order to keep the ascending-order
+   * invariant of small-object free lists (because `GC_reclaim_check()`
+   * collects leaked objects in ascending address order within each block
+   * and `GC_free()` pushes each object to the head of the free list).
+   */
+  for (i = n_leaked; i-- > 0;)
+    GC_free(leaked[i]);
 #  endif
 
   if (have_errors
@@ -230,13 +235,8 @@ GC_block_nearly_full(const hdr *hhdr, size_t sz)
   return hhdr->hb_n_marks > HBLK_OBJS(sz) * 7 / 8;
 }
 
-/*
- * TODO: This should perhaps again be specialized for `USE_MARK_BYTES`
- * and `USE_MARK_BITS` cases.
- */
-
 GC_INLINE ptr_t
-GC_clear_block(ptr_t q, size_t sz, word *pcount)
+GC_clear_block(ptr_t q, size_t sz)
 {
   ptr_t *p = (ptr_t *)q;
   ptr_t plim = q + sz;
@@ -257,79 +257,17 @@ GC_clear_block(ptr_t q, size_t sz, word *pcount)
     *p++ = NULL;
   }
 #endif
-  *pcount += sz;
   return (ptr_t)p;
-}
-
-/*
- * Restore unmarked small objects in `h` of size `sz` (in bytes) to the
- * object free list.  Returns the new list.  Clears unmarked objects.
- */
-STATIC ptr_t
-GC_reclaim_clear(struct hblk *hbp, const hdr *hhdr, size_t sz, ptr_t list,
-                 word *pcount)
-{
-  size_t bit_no;
-  ptr_t p, plim;
-
-  GC_ASSERT(hhdr == GC_find_header(hbp));
-#ifndef THREADS
-  GC_ASSERT(sz == hhdr->hb_sz);
-#else
-  /* Skip the assertion because of a potential race with `GC_realloc`. */
-#endif
-  GC_ASSERT((sz & (sizeof(ptr_t) - 1)) == 0);
-
-  /* Go through all objects in the block. */
-  p = hbp->hb_body;
-  plim = p + HBLKSIZE - sz;
-  for (bit_no = 0; ADDR_GE(plim, p); bit_no += MARK_BIT_OFFSET(sz)) {
-    if (mark_bit_from_hdr(hhdr, bit_no)) {
-      p += sz;
-    } else {
-      /* The object is available - put it on list. */
-      obj_link(p) = list;
-      list = p;
-      FREE_PROFILER_HOOK(p);
-      p = GC_clear_block(p, sz, pcount);
-    }
-  }
-  return list;
-}
-
-/* The same thing as `GC_reclaim_clear`, but do not clear objects. */
-STATIC ptr_t
-GC_reclaim_uninit(struct hblk *hbp, const hdr *hhdr, size_t sz, ptr_t list,
-                  word *pcount)
-{
-  size_t bit_no;
-  word n_bytes_found = 0;
-  ptr_t p, plim;
-
-#ifndef THREADS
-  GC_ASSERT(sz == hhdr->hb_sz);
-#endif
-
-  /* Go through all objects in the block. */
-  p = hbp->hb_body;
-  plim = (ptr_t)hbp + HBLKSIZE - sz;
-  for (bit_no = 0; ADDR_GE(plim, p); bit_no += MARK_BIT_OFFSET(sz), p += sz) {
-    if (!mark_bit_from_hdr(hhdr, bit_no)) {
-      n_bytes_found += sz;
-      /* The object is available - put it on list. */
-      obj_link(p) = list;
-      list = p;
-      FREE_PROFILER_HOOK(p);
-    }
-  }
-  *pcount += n_bytes_found;
-  return list;
 }
 
 #ifdef ENABLE_DISCLAIM
 /*
  * Call reclaim notifier for block's kind on each unmarked object in block,
- * all within a pair of corresponding enter/leave callbacks.
+ * all within a pair of corresponding enter/leave callbacks.  Unlike
+ * `GC_reclaim_clear()`, the block is scanned in ascending address order
+ * to keep the order in which the disclaim callback is invoked unchanged.
+ * (Thus each reclaimed object is appended to the tail of the new list to
+ * still get the resulting list sorted in ascending address order.)
  */
 STATIC ptr_t
 GC_disclaim_and_reclaim(struct hblk *hbp, hdr *hhdr, size_t sz, ptr_t list,
@@ -337,6 +275,13 @@ GC_disclaim_and_reclaim(struct hblk *hbp, hdr *hhdr, size_t sz, ptr_t list,
 {
   size_t bit_no;
   ptr_t p, plim;
+  ptr_t new_list = NULL;
+  /*
+   * `new_list_tail` always points to the location holding the link of the
+   * last appended object (or to `new_list` itself while the list is empty);
+   * it is filled in with `list` (the incoming external list) at the end.
+   */
+  ptr_t *new_list_tail = &new_list;
   int(GC_CALLBACK * disclaim)(void *)
       = GC_obj_kinds[hhdr->hb_obj_kind].ok_disclaim_proc;
 
@@ -355,15 +300,96 @@ GC_disclaim_and_reclaim(struct hblk *hbp, hdr *hhdr, size_t sz, ptr_t list,
       INCR_MARKS(hhdr);
       p += sz;
     } else {
+      *new_list_tail = p;
+      new_list_tail = (ptr_t *)&obj_link(p);
+      FREE_PROFILER_HOOK(p);
+      p = GC_clear_block(p, sz);
+      *pcount += sz;
+    }
+  }
+  *new_list_tail = list;
+  return new_list;
+}
+#endif /* ENABLE_DISCLAIM */
+
+/*
+ * Restore unmarked small objects in `h` of size `sz` (in bytes) to the
+ * object free list.  Returns the new list sorted in ascending address order.
+ * Clears unmarked objects.
+ */
+STATIC ptr_t
+GC_reclaim_clear(struct hblk *hbp, const hdr *hhdr, size_t sz, ptr_t list,
+                 word *pcount)
+{
+  size_t bit_no;
+  ptr_t p;
+
+  GC_ASSERT(hhdr == GC_find_header(hbp));
+#ifndef THREADS
+  GC_ASSERT(sz == hhdr->hb_sz);
+#else
+  /* Skip the assertion because of a potential race with `GC_realloc`. */
+#endif
+  GC_ASSERT((sz & (sizeof(ptr_t) - 1)) == 0);
+#ifdef CPPCHECK
+  GC_noop1_ptr(hbp);
+#endif
+
+  /* Go through all objects in the block in reverse order. */
+  p = hbp->hb_body + (HBLK_OBJS(sz) - 1) * sz;
+  bit_no = MARK_BIT_OFFSET(sz) * (HBLK_OBJS(sz) - 1);
+  for (;;) {
+    if (!mark_bit_from_hdr(hhdr, bit_no)) {
+      /* The object is available - put it on list. */
       obj_link(p) = list;
       list = p;
       FREE_PROFILER_HOOK(p);
-      p = GC_clear_block(p, sz, pcount);
+      (void)GC_clear_block(p, sz);
+      *pcount += sz;
     }
+    if (p == hbp->hb_body)
+      break;
+    p -= sz;
+    bit_no -= MARK_BIT_OFFSET(sz);
   }
   return list;
 }
-#endif /* ENABLE_DISCLAIM */
+
+/* The same thing as `GC_reclaim_clear`, but do not clear objects. */
+STATIC ptr_t
+GC_reclaim_uninit(struct hblk *hbp, const hdr *hhdr, size_t sz, ptr_t list,
+                  word *pcount)
+{
+  size_t bit_no;
+  word n_bytes_found = 0;
+  ptr_t p;
+
+#ifndef THREADS
+  GC_ASSERT(sz == hhdr->hb_sz);
+#endif
+#ifdef CPPCHECK
+  GC_noop1_ptr(hbp);
+#endif
+
+  /* Go through all objects in the block in reverse order. */
+  p = hbp->hb_body + (HBLK_OBJS(sz) - 1) * sz;
+  bit_no = MARK_BIT_OFFSET(sz) * (HBLK_OBJS(sz) - 1);
+  for (;;) {
+    if (!mark_bit_from_hdr(hhdr, bit_no)) {
+      n_bytes_found += sz;
+      /* The object is available - put it on list. */
+      obj_link(p) = list;
+      list = p;
+      FREE_PROFILER_HOOK(p);
+    }
+    if (p == hbp->hb_body)
+      break;
+    p -= sz;
+    bit_no -= MARK_BIT_OFFSET(sz);
+  }
+  *pcount += n_bytes_found;
+  return list;
+}
 
 #ifndef NO_FIND_LEAK
 
@@ -481,6 +507,20 @@ GC_reclaim_generic(struct hblk *hbp, hdr *hhdr, size_t sz, GC_bool init,
   }
   if (IS_UNCOLLECTABLE(hhdr->hb_obj_kind))
     GC_set_hdr_marks(hhdr);
+
+  /* Clear "valid descriptor" mark for reclaimed objects in this block. */
+  if (hhdr->hb_valid_ds_bitmap != NULL) {
+    ptr_t q, p = hbp->hb_body;
+    ptr_t plim = p + HBLKSIZE - sz;
+
+    GC_ASSERT(IS_INDIR_PER_OBJ_DESCR(hhdr->hb_descr));
+    for (q = result; q != NULL; q = (ptr_t)obj_link(q))
+      if (ADDR_GE(q, p) && ADDR_GE(plim, q)) {
+        size_t bit_no = MARK_BIT_NO((size_t)(q - (ptr_t)hbp), sz);
+
+        hdr_clear_valid_ds_mark(hhdr, bit_no);
+      }
+  }
   return result;
 }
 
@@ -512,8 +552,8 @@ GC_reclaim_small_nonempty_block(struct hblk *hbp, size_t sz,
 }
 
 #ifdef ENABLE_DISCLAIM
-STATIC void
-GC_disclaim_and_reclaim_or_free_small_block(struct hblk *hbp)
+STATIC GC_bool
+GC_disclaim_and_reclaim_small_block(struct hblk *hbp)
 {
   hdr *hhdr;
   size_t sz;
@@ -530,13 +570,11 @@ GC_disclaim_and_reclaim_or_free_small_block(struct hblk *hbp)
   hhdr->hb_last_reclaimed = (unsigned short)GC_gc_no;
   flh_next = GC_reclaim_generic(hbp, hhdr, sz, ok->ok_init, (ptr_t)(*flh),
                                 (/* unsigned */ word *)&GC_bytes_found);
-  if (hhdr->hb_n_marks) {
-    *flh = flh_next;
-  } else {
-    GC_ASSERT(hbp == hhdr->hb_block);
-    GC_bytes_found += (GC_signed_word)HBLKSIZE;
-    GC_freehblk(hbp);
-  }
+  if (GC_block_empty(hhdr))
+    return FALSE;
+
+  *flh = flh_next;
+  return TRUE;
 }
 #endif /* ENABLE_DISCLAIM */
 
@@ -607,7 +645,6 @@ GC_reclaim_block(struct hblk *hbp, void *report_if_found)
       }
     }
   } else {
-    GC_bool empty = GC_block_empty(hhdr);
 
 #ifdef PARALLEL_MARK
     /*
@@ -625,36 +662,33 @@ GC_reclaim_block(struct hblk *hbp, void *report_if_found)
 #else
     GC_ASSERT(sz * hhdr->hb_n_marks <= HBLKSIZE);
 #endif
-#ifdef VALGRIND_TRACKING
-    /*
-     * Call `GC_free_profiler_hook()` on freed objects so that
-     * a profiling tool could track the allocations.
-     */
-    {
-      ptr_t p = hbp->hb_body;
-      ptr_t plim = p + HBLKSIZE - sz;
-      size_t bit_no;
-
-      for (bit_no = 0; ADDR_GE(plim, p);
-           bit_no += MARK_BIT_OFFSET(sz), p += sz) {
-        if (!mark_bit_from_hdr(hhdr, bit_no))
-          FREE_PROFILER_HOOK(p);
-      }
-    }
-#endif
     GC_ASSERT(hbp == hhdr->hb_block);
     if (report_if_found) {
+#ifndef NO_FIND_LEAK
       GC_reclaim_small_nonempty_block(hbp, sz, TRUE /* `report_if_found` */);
-    } else if (empty) {
+#endif
+    } else if (GC_block_empty(hhdr)) {
 #ifdef ENABLE_DISCLAIM
-      if ((hhdr->hb_flags & HAS_DISCLAIM) != 0) {
-        GC_disclaim_and_reclaim_or_free_small_block(hbp);
+      if ((hhdr->hb_flags & HAS_DISCLAIM) != 0
+          && GC_disclaim_and_reclaim_small_block(hbp)) {
+        /* No-op. */
       } else
 #endif
       /* else */ {
+#ifdef VALGRIND_TRACKING
+        /*
+         * Call `GC_free_profiler_hook()` on every object of the empty block
+         * so that a profiling tool could track the allocations.
+         */
+        ptr_t p = hbp->hb_body;
+        ptr_t plim = p + HBLKSIZE - sz;
+
+        for (; ADDR_GE(plim, p); p += sz)
+          FREE_PROFILER_HOOK(p);
+#endif
+        GC_free_valid_ds_bitmap(hhdr);
         GC_bytes_found += (GC_signed_word)HBLKSIZE;
         GC_freehblk(hbp);
-        FREE_PROFILER_HOOK(hbp);
       }
     } else if (GC_find_leak_inner || !GC_block_nearly_full(hhdr, sz)) {
       /* Group of smaller objects, enqueue the real work. */
@@ -820,6 +854,9 @@ GC_print_free_list(int kind, size_t lg)
 
   GC_ASSERT(kind < MAXOBJKINDS);
   GC_ASSERT(lg <= MAXOBJGRANULES);
+  if (!GC_is_initialized)
+    return;
+
   flh_next = GC_obj_kinds[kind].ok_freelist[lg];
   for (n = 0; flh_next != NULL; n++) {
     GC_printf("Free object in heap block %p [%d]: %p\n",
@@ -830,21 +867,20 @@ GC_print_free_list(int kind, size_t lg)
 #endif /* !NO_DEBUGGING */
 
 /*
- * Clear all `obj_link` pointers in the list of free objects `*flp`.
- * Clear `*flp`.  This must be done before dropping a list of free
- * `gcj`-style objects, since may otherwise end up with dangling
- * "descriptor" pointers.  It may help for other pointer-containing
- * objects.
+ * Clear all next-object pointers in the free list.  This must be done
+ * before dropping a list of free `gcj`-style objects, since may otherwise
+ * end up with dangling "descriptor" pointers.  It may help for other
+ * pointer-containing objects.
  */
-STATIC void
-GC_clear_fl_links(void **flp)
+static void
+clear_fl_links(void *fl)
 {
-  void *next;
+  do {
+    void **flp = &obj_link(fl);
 
-  for (next = *flp; next != NULL; next = *flp) {
+    fl = *flp;
     *flp = NULL;
-    flp = &obj_link(next);
-  }
+  } while (fl != NULL);
 }
 
 GC_INNER void
@@ -862,32 +898,31 @@ GC_start_reclaim(GC_bool report_if_found)
 
   /* Clear reclaim- and free-lists. */
   for (kind = 0; kind < (int)GC_n_kinds; kind++) {
-    struct hblk **rlist = GC_obj_kinds[kind].ok_reclaim_list;
-    GC_bool should_clobber = GC_obj_kinds[kind].ok_descriptor != 0;
+    struct obj_kind *ok = &GC_obj_kinds[kind];
+    struct hblk **rlist = ok->ok_reclaim_list;
 
-    if (NULL == rlist) {
-      /* Means this object kind is not used. */
-      continue;
-    }
-
+    /*
+     * Note: the free lists should be cleared even if the reclaim list is
+     * not allocated yet, as `GC_generic_malloc_many()` does not create it
+     * but `GC_free()` may still put objects of the kind on them.
+     */
     if (!report_if_found) {
-      void **fop;
-      void **lim = &GC_obj_kinds[kind].ok_freelist[MAXOBJGRANULES + 1];
+      size_t lg;
 
-      for (fop = GC_obj_kinds[kind].ok_freelist;
-           ADDR_LT((ptr_t)fop, (ptr_t)lim); fop++) {
-        if (*fop != NULL) {
-          if (should_clobber) {
-            GC_clear_fl_links(fop);
-          } else {
-            *fop = NULL;
-          }
+      for (lg = 1; lg <= MAXOBJGRANULES; lg++) {
+        void *fl = ok->ok_freelist[lg];
+
+        if (fl != NULL) {
+          ok->ok_freelist[lg] = NULL;
+          if (ok->ok_descriptor != 0) /*< should clobber? */
+            clear_fl_links(fl);
         }
       }
     } else {
       /* Free-list objects are marked, and it is safe to leave them. */
     }
-    BZERO(rlist, (MAXOBJGRANULES + 1) * sizeof(void *));
+    if (rlist != NULL)
+      BZERO(rlist, (MAXOBJGRANULES + 1) * sizeof(void *));
   }
 
   /*
@@ -923,6 +958,7 @@ GC_continue_reclaim(size_t lg, int kind)
   void **flh;
 
   GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(lg > 0 && lg <= MAXOBJGRANULES);
   if (NULL == rlh) {
     /* No blocks of this kind. */
     return;

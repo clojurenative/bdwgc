@@ -3,7 +3,7 @@
  * Copyright (c) 1996 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1998 by Fergus Henderson.  All rights reserved.
  * Copyright (c) 2000-2008 by Hewlett-Packard Company.  All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -31,14 +31,11 @@
 #ifdef THREADS
 
 #  ifdef GC_PTHREADS
-#    if defined(DARWIN) \
-        || (defined(GC_WIN32_THREADS) && defined(EMULATE_PTHREAD_SEMAPHORE))
-#      include "private/darwin_semaphore.h"
-#    elif !defined(PLATFORM_THREADS) && !defined(SN_TARGET_PSP2)
-#      include <semaphore.h>
-#    endif
 #    include <errno.h>
-#  endif /* GC_PTHREADS */
+#    if !defined(PLATFORM_THREADS) && !defined(SN_TARGET_PSP2)
+#      include "private/darwin_semaphore.h"
+#    endif
+#  endif
 
 #  if !defined(GC_WIN32_THREADS)
 #    include <sched.h>
@@ -129,7 +126,7 @@ void REAL_FUNC(pthread_exit)(void *) GC_PTHREAD_EXIT_ATTRIBUTE;
 #    elif defined(GC_USE_DLOPEN_WRAP)
 #      include <dlfcn.h>
 #      define WRAP_FUNC(f) f
-#      define REAL_FUNC(f) GC_real_##f
+#      define REAL_FUNC(f) GC_real_func_##f
 /*
  * We define both `GC_<fn>` and plain `fn` to be the wrapped function.
  * In that way plain calls work, as do calls from files that include
@@ -280,15 +277,23 @@ GC_init_real_syms(void)
 #    define INIT_REAL_SYMS() (void)0
 #  endif /* GC_WIN32_THREADS */
 
-#  if defined(MPROTECT_VDB) && defined(DARWIN)
+#  if defined(MPROTECT_VDB) && defined(DARWIN) || defined(UFFDWP_VDB)
 GC_INNER int
-GC_inner_pthread_create(pthread_t *t,
-                        GC_PTHREAD_CREATE_CONST pthread_attr_t *a,
-                        void *(*fn)(void *), void *arg)
+GC_real_pthread_create(pthread_t *t, GC_PTHREAD_CREATE_CONST pthread_attr_t *a,
+                       void *(*fn)(void *), void *arg)
 {
   INIT_REAL_SYMS();
   return REAL_FUNC(pthread_create)(t, a, fn, arg);
 }
+
+#    if !defined(NO_MARKER_SPECIAL_SIGMASK) && !defined(GC_NO_PTHREAD_SIGMASK)
+GC_INNER int
+GC_real_pthread_sigmask(int how, const sigset_t *set, sigset_t *old_set)
+{
+  INIT_REAL_SYMS();
+  return REAL_FUNC(pthread_sigmask)(how, set, old_set);
+}
+#    endif
 #  endif
 
 #  ifdef THREAD_LOCAL_ALLOC
@@ -299,6 +304,12 @@ GC_mark_thread_local_free_lists(void)
   int i;
   GC_thread p;
 
+#    ifdef HAS_WIN32_THREADS_DISCOVERY
+  if (GC_win32_dll_threads) {
+    GC_mark_dll_thread_tlfs();
+    return;
+  }
+#    endif
   for (i = 0; i < THREAD_TABLE_SZ; ++i) {
     for (p = GC_threads[i]; p != NULL; p = p->tm.next) {
       if (!KNOWN_FINISHED(p))
@@ -318,6 +329,11 @@ GC_check_tls(void)
   int i;
   GC_thread p;
 
+#      ifdef HAS_WIN32_THREADS_DISCOVERY
+  /* TODO: Not implemented. */
+  if (GC_win32_dll_threads)
+    return;
+#      endif
   for (i = 0; i < THREAD_TABLE_SZ; ++i) {
     for (p = GC_threads[i]; p != NULL; p = p->tm.next) {
       if (!KNOWN_FINISHED(p))
@@ -343,6 +359,83 @@ GC_check_tls(void)
 #    define GC_INNER_WIN32THREAD STATIC
 #  endif
 
+#  ifndef GC_DISABLE_INCREMENTAL
+#    if defined(CAN_HANDLE_FORK) && defined(THREAD_SANITIZER)
+#      include "private/gc_pmark.h" /*< for `MS_NONE` */
+
+/*
+ * Workaround for TSan which does not notice that the allocator lock
+ * is acquired in `fork_prepare_proc()`.
+ */
+GC_ATTR_NO_SANITIZE_THREAD
+static GC_bool
+collection_in_progress(void)
+{
+  return GC_mark_state != MS_NONE;
+}
+#    else
+#      define collection_in_progress() GC_collection_in_progress()
+#    endif
+
+GC_INNER_WIN32THREAD void
+GC_wait_for_gc_completion(void)
+{
+#    if !defined(THREAD_SANITIZER) || !defined(CAN_CALL_ATFORK)
+  /*
+   * `GC_lock_holder` is accessed with the allocator lock held, so
+   * there is no data race actually (unlike what is reported by TSan).
+   */
+  GC_ASSERT(I_HOLD_LOCK());
+#    endif
+  ASSERT_CANCEL_DISABLED();
+  if (GC_incremental && collection_in_progress()) {
+    /*
+     * Make sure that no part of our stack is still on the mark stack,
+     * since it is about to be unmapped.
+     */
+#    ifdef LINT2
+    /*
+     * Note: do not transform this `if`-`do`-`while` construction into
+     * a single while statement because it might cause some static code
+     * analyzers to report a false positive (FP) code defect about
+     * missing unlock after lock.
+     */
+#    endif
+    do {
+      GC_ASSERT(!GC_in_thread_creation);
+      GC_in_thread_creation = TRUE;
+      GC_collect_a_little_inner(1);
+      GC_in_thread_creation = FALSE;
+
+      UNLOCK();
+#    ifdef GC_WIN32_THREADS
+      Sleep(0);
+#    else
+      sched_yield();
+#    endif
+      LOCK();
+    } while (GC_incremental && collection_in_progress());
+  }
+}
+#  endif
+
+#  if defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID) \
+      && (defined(PARALLEL_MARK) || defined(UFFDWP_VDB))
+#    ifdef UFFDWP_VDB
+GC_INNER
+#    else
+STATIC
+#    endif
+void
+GC_pthread_setname_np_checked(const char *name)
+{
+  GC_ASSERT(strlen(name) < 16);
+  /* `pthread_setname_np()` may fail for longer names. */
+  if (UNLIKELY(pthread_setname_np(pthread_self(), name) != 0))
+    WARN("pthread_setname_np failed\n", 0);
+}
+#  endif
+
 #  ifdef PARALLEL_MARK
 
 #    if defined(GC_WIN32_THREADS)                              \
@@ -357,7 +450,7 @@ GC_INNER_WIN32THREAD ptr_t GC_marker_sp[MAX_MARKERS - 1] = { NULL };
 static ptr_t marker_bsp[MAX_MARKERS - 1] = { NULL };
 #    endif
 
-#    if defined(DARWIN) && !defined(GC_NO_THREADS_DISCOVERY)
+#    if defined(DARWIN) && defined(DARWIN_PARSE_STACK)
 static mach_port_t marker_mach_threads[MAX_MARKERS - 1] = { 0 };
 
 GC_INNER GC_bool
@@ -370,7 +463,7 @@ GC_is_mach_marker(thread_act_t thread)
   }
   return FALSE;
 }
-#    endif /* DARWIN && !GC_NO_THREADS_DISCOVERY */
+#    endif
 
 #    ifdef HAVE_PTHREAD_SETNAME_NP_WITH_TID_AND_ARG
 /* For NetBSD. */
@@ -390,6 +483,7 @@ set_marker_thread_name(unsigned id)
 #      ifdef HAVE_PTHREAD_SET_NAME_NP
 #        include <pthread_np.h>
 #      endif
+
 static void
 set_marker_thread_name(unsigned id)
 {
@@ -403,15 +497,12 @@ set_marker_thread_name(unsigned id)
 #      ifdef HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID
   /* The iOS or OS X case. */
   (void)pthread_setname_np(name_buf);
-#      elif defined(HAVE_PTHREAD_SET_NAME_NP)
+#      elif !defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID)
   /* The OpenBSD case. */
   pthread_set_name_np(pthread_self(), name_buf);
 #      else
   /* The case of Linux, Solaris, etc. */
-  GC_ASSERT(strlen(name_buf) < 16);
-  /* `pthread_setname_np()` may fail for longer names. */
-  if (UNLIKELY(pthread_setname_np(pthread_self(), name_buf) != 0))
-    WARN("pthread_setname_np failed\n", 0);
+  GC_pthread_setname_np_checked(name_buf);
 #      endif
 }
 
@@ -470,7 +561,8 @@ GC_mark_thread(void *id)
 DWORD WINAPI
 GC_mark_thread(LPVOID id)
 #    else
-unsigned __stdcall GC_mark_thread(void *id)
+unsigned __stdcall
+GC_mark_thread(void *id)
 #    endif
 {
   word my_mark_no = 0;
@@ -500,7 +592,7 @@ unsigned __stdcall GC_mark_thread(void *id)
 #    if defined(IA64) && defined(USE_PROC_FOR_LIBRARIES)
   marker_bsp[id_n] = GC_save_regs_in_stack();
 #    endif
-#    if defined(DARWIN) && !defined(GC_NO_THREADS_DISCOVERY)
+#    if defined(DARWIN) && defined(DARWIN_PARSE_STACK)
   marker_mach_threads[id_n] = mach_thread_self();
 #    endif
 #    if !defined(GC_PTHREADS_PARAMARK)
@@ -578,7 +670,7 @@ GC_start_mark_threads_inner(void)
     /* Skip if parallel markers disabled or already started (or starting). */
     return;
   }
-  GC_wait_for_gc_completion(TRUE);
+  GC_wait_for_gc_completion();
 
 #    ifdef CAN_HANDLE_FORK
   /*
@@ -626,26 +718,25 @@ GC_start_mark_threads_inner(void)
 
 #    ifndef NO_MARKER_SPECIAL_SIGMASK
   /*
-   * Apply special signal mask to GC marker threads, and do not drop
-   * user-defined signals by the marker threads.
+   * Apply special signal mask to the GC marker threads, and do not steal
+   * user-defined signals by the marker threads.  Note: no need to delete
+   * the thread suspend and restart signals from the set as we do not
+   * suspend the marker threads.
    */
   if (sigfillset(&set) != 0)
     ABORT("sigfillset failed");
-
-#      ifdef SIGNAL_BASED_STOP_WORLD
-  /* These are used by GC to stop and restart the world. */
-  if (sigdelset(&set, GC_get_suspend_signal()) != 0
-      || sigdelset(&set, GC_get_thr_restart_signal()) != 0)
-    ABORT("sigdelset failed");
+#      ifdef GC_NO_PTHREAD_SIGMASK
+#        define mark_thread_pthread_sigmask pthread_sigmask
+#      else
+#        define mark_thread_pthread_sigmask REAL_FUNC(pthread_sigmask)
 #      endif
-
-  if (UNLIKELY(REAL_FUNC(pthread_sigmask)(SIG_BLOCK, &set, &oldset) != 0)) {
+  if (UNLIKELY(mark_thread_pthread_sigmask(SIG_BLOCK, &set, &oldset) != 0)) {
     WARN("pthread_sigmask set failed, no markers started\n", 0);
     GC_markers_m1 = 0;
     (void)pthread_attr_destroy(&attr);
     return;
   }
-#    endif /* !NO_MARKER_SPECIAL_SIGMASK */
+#    endif
 
   /* To have proper `GC_parallel` value in `GC_help_marker()`. */
   GC_markers_m1 = GC_available_markers_m1;
@@ -685,9 +776,10 @@ GC_start_mark_threads_inner(void)
 
 #    ifndef NO_MARKER_SPECIAL_SIGMASK
   /* Restore previous signal mask. */
-  if (UNLIKELY(REAL_FUNC(pthread_sigmask)(SIG_SETMASK, &oldset, NULL) != 0)) {
+  if (UNLIKELY(mark_thread_pthread_sigmask(SIG_SETMASK, &oldset, NULL) != 0)) {
     WARN("pthread_sigmask restore failed\n", 0);
   }
+#      undef mark_thread_pthread_sigmask
 #    endif
 
   (void)pthread_attr_destroy(&attr);
@@ -819,10 +911,6 @@ GC_new_thread(thread_id_t self_id)
     result = &first_thread;
     first_thread.crtn = &first_crtn;
     GC_ASSERT(NULL == GC_threads[hv]);
-#  if defined(CPPCHECK) && defined(THREAD_SANITIZER) \
-      && defined(SIGNAL_BASED_STOP_WORLD)
-    GC_noop1((unsigned char)first_crtn.dummy[0]);
-#  endif
   } else {
     GC_stack_context_t crtn;
 
@@ -1289,71 +1377,6 @@ GC_get_nprocs_present(void)
 }
 #  endif /* LINUX && ARM32 */
 
-#  if defined(CAN_HANDLE_FORK) && defined(THREAD_SANITIZER)
-#    include "private/gc_pmark.h" /*< for `MS_NONE` */
-
-/*
- * Workaround for TSan which does not notice that the allocator lock
- * is acquired in `fork_prepare_proc()`.
- */
-GC_ATTR_NO_SANITIZE_THREAD
-static GC_bool
-collection_in_progress(void)
-{
-  return GC_mark_state != MS_NONE;
-}
-#  else
-#    define collection_in_progress() GC_collection_in_progress()
-#  endif
-
-GC_INNER void
-GC_wait_for_gc_completion(GC_bool wait_for_all)
-{
-#  if !defined(THREAD_SANITIZER) || !defined(CAN_CALL_ATFORK)
-  /*
-   * `GC_lock_holder` is accessed with the allocator lock held, so
-   * there is no data race actually (unlike what is reported by TSan).
-   */
-  GC_ASSERT(I_HOLD_LOCK());
-#  endif
-  ASSERT_CANCEL_DISABLED();
-#  ifdef GC_DISABLE_INCREMENTAL
-  (void)wait_for_all;
-#  else
-  if (GC_incremental && collection_in_progress()) {
-    word old_gc_no = GC_gc_no;
-
-    /*
-     * Make sure that no part of our stack is still on the mark stack,
-     * since it is about to be unmapped.
-     */
-#    ifdef LINT2
-    /*
-     * Note: do not transform this `if`-`do`-`while` construction into
-     * a single while statement because it might cause some static code
-     * analyzers to report a false positive (FP) code defect about
-     * missing unlock after lock.
-     */
-#    endif
-    do {
-      GC_ASSERT(!GC_in_thread_creation);
-      GC_in_thread_creation = TRUE;
-      GC_collect_a_little_inner(1);
-      GC_in_thread_creation = FALSE;
-
-      UNLOCK();
-#    ifdef GC_WIN32_THREADS
-      Sleep(0);
-#    else
-      sched_yield();
-#    endif
-      LOCK();
-    } while (GC_incremental && collection_in_progress()
-             && (wait_for_all || old_gc_no == GC_gc_no));
-  }
-#  endif
-}
-
 #  if defined(GC_ASSERTIONS) && defined(GC_PTHREADS_PARAMARK)
 STATIC unsigned long GC_mark_lock_holder = NO_THREAD;
 #  endif
@@ -1372,6 +1395,13 @@ STATIC unsigned long GC_mark_lock_holder = NO_THREAD;
  */
 
 IF_CANCEL(static int fork_cancel_state;) /*< protected by the allocator lock */
+
+/* Whether `fork()` is called from a thread registered in the collector. */
+static GC_bool forker_thread_registered;
+
+#    ifndef HAS_WIN32_THREADS_DISCOVERY
+STATIC void GC_register_my_detached_thread(void);
+#    endif
 
 #    ifdef PARALLEL_MARK
 #      ifdef THREAD_SANITIZER
@@ -1420,7 +1450,8 @@ GC_remove_all_threads_but_me(void)
 
     for (p = GC_threads[hv]; p != NULL; p = next) {
       next = p->tm.next;
-      if (THREAD_EQUAL(p->pthread_id, GC_parent_pthread_self) && me == NULL) {
+      if (THREAD_EQUAL(p->pthread_id, GC_parent_pthread_self) && me == NULL
+          && !KNOWN_FINISHED(p)) {
         /* Ignore dead threads with the same id. */
         me = p;
         p->tm.next = NULL;
@@ -1455,8 +1486,20 @@ GC_remove_all_threads_but_me(void)
     store_to_threads_table(hv, NULL);
   }
 
-  if (NULL == me)
-    return; /*< `fork()` is called from an unregistered thread */
+  if (NULL == me) {
+    if (!forker_thread_registered)
+      return; /*< `fork()` is called from an unregistered thread */
+
+    /*
+     * The registration entry of the thread which called `fork()` has been
+     * lost (e.g., removed because of a race caused by a thread id reuse).
+     * Re-register the current thread (the only one which survived the fork).
+     * This is safe because `fork_prepare_proc()` has already waited for the
+     * collection completion, so the heap is in a quiescent state.
+     */
+    GC_register_my_detached_thread();
+    return;
+  }
 
   /*
    * Update `pthreads` id as it is not guaranteed to be the same between
@@ -1516,6 +1559,9 @@ GC_ATTR_NO_SANITIZE_THREAD
 static void
 fork_prepare_proc(void)
 {
+  IF_CANCEL(int cancel_state;)
+  GC_bool registered;
+
 #    if defined(GC_EXPLICIT_SIGNALS_UNBLOCK) && defined(CAN_CALL_ATFORK)
   /*
    * The signals might be blocked by `fork()` implementation when the
@@ -1526,6 +1572,11 @@ fork_prepare_proc(void)
 #    endif
 
   /*
+   * Acquiring the allocator lock (`GC_lock()` might sleep in `nanosleep()`)
+   * and the following waits may include cancellation points.
+   */
+  DISABLE_CANCEL(cancel_state);
+  /*
    * Acquire all relevant locks, so that after releasing the locks the child
    * process will see a consistent state in which monitor invariants hold.
    * Unfortunately, we cannot acquire `libc` locks we might need, and there
@@ -1533,21 +1584,30 @@ fork_prepare_proc(void)
    * handler.  Wait for an ongoing collection to finish, since we cannot
    * finish it in the (one remaining thread in) the child process.
    */
-
   LOCK();
-  DISABLE_CANCEL(fork_cancel_state);
-  GC_parent_pthread_self = pthread_self();
-  /* The following waits may include cancellation points. */
-#    ifdef PARALLEL_MARK
-  if (GC_parallel)
-    wait_for_reclaim_atfork();
-#    endif
-  if (is_thread_registered_inner()) {
+  registered = is_thread_registered_inner();
+  if (registered) {
     /* `fork()` is called from a thread registered in the collector. */
-    GC_wait_for_gc_completion(TRUE);
+    GC_wait_for_gc_completion();
   }
+  /*
+   * `GC_wait_for_gc_completion()` might release the allocator lock
+   * temporarily, thus letting another thread perform `fork()` (and update
+   * the following variables).  The allocator lock is held from now on till
+   * `fork()`, so these variables are set only here.
+   */
+  IF_CANCEL(fork_cancel_state = cancel_state;)
+  GC_parent_pthread_self = pthread_self();
+  forker_thread_registered = registered;
 #    ifdef PARALLEL_MARK
   if (GC_parallel) {
+    /*
+     * Wait for the free-list builders to finish only after waiting for the
+     * collection completion, because the latter may temporarily release
+     * the allocator lock, thus allowing the free-list builders to restart.
+     */
+    wait_for_reclaim_atfork();
+
 #      if defined(THREAD_SANITIZER) && defined(GC_ASSERTIONS) \
           && defined(CAN_CALL_ATFORK)
     /*
@@ -1559,6 +1619,14 @@ fork_prepare_proc(void)
     GC_acquire_mark_lock();
 #      endif
   }
+#    endif
+#    ifndef GC_DISABLE_INCREMENTAL
+  /*
+   * Invoke the fork preparation handler before acquiring the dirty lock,
+   * as the handler (the `async_set_pht_entry_from_index()` call in it) may
+   * acquire and release the dirty lock on every dirty bit update.
+   */
+  GC_dirty_prepare_fork();
 #    endif
   GC_acquire_dirty_lock();
 }
@@ -1605,6 +1673,19 @@ fork_child_proc(void)
    * from that of the parent process.
    */
   SET_LOCK_HOLDER();
+#    endif
+#    if defined(AO_USE_PTHREAD_DEFS) && !defined(GC_BUILTIN_ATOMIC)
+  {
+    pthread_mutex_t lock_local = PTHREAD_MUTEX_INITIALIZER;
+
+    /*
+     * Reinitialize the collector's copy of the lock used by emulated
+     * AO primitives.  Otherwise, if some other thread of the parent process
+     * held the lock at the moment of `fork()`, every emulated AO primitive
+     * would deadlock in the child process.
+     */
+    BCOPY(&lock_local, &AO_pt_lock, sizeof(AO_pt_lock));
+  }
 #    endif
   GC_release_dirty_lock();
 #    ifndef GC_DISABLE_INCREMENTAL
@@ -1995,6 +2076,33 @@ GC_thr_init(void)
 
 #  endif /* !GC_WIN32_THREADS */
 
+#  if defined(CAN_HANDLE_FORK) || defined(HAS_WIN32_THREADS_DISCOVERY)
+#    ifdef HAS_WIN32_THREADS_DISCOVERY
+GC_INNER
+#    else
+STATIC
+#    endif
+void
+GC_register_my_detached_thread(void)
+{
+  GC_thread me;
+  struct GC_stack_base sb;
+
+  if (GC_get_stack_base(&sb) != GC_SUCCESS)
+    ABORT("Failed to get thread stack base");
+  me = GC_register_my_thread_inner(&sb, thread_id_self());
+#    ifdef GC_PTHREADS
+  /* Treat as detached (pointer result is not needed). */
+  me->flags |= DETACHED;
+#    endif
+#    ifdef THREAD_LOCAL_ALLOC
+  GC_init_thread_local(&me->tlfs); /*< lock-free */
+#    else
+  (void)me;
+#    endif
+}
+#  endif
+
 GC_INNER void
 GC_init_parallel(void)
 {
@@ -2002,7 +2110,7 @@ GC_init_parallel(void)
   GC_thread me;
 
   GC_ASSERT(GC_is_initialized);
-  LOCK();
+  LOCK(); /*< redundant in case of `DllMain`-based thread registration */
   me = GC_self_thread_inner();
   GC_init_thread_local(&me->tlfs);
   UNLOCK();
@@ -2025,15 +2133,12 @@ GC_init_parallel(void)
 GC_API int
 GC_wrap_pthread_sigmask(int how, const sigset_t *set, sigset_t *old_set)
 {
-#    ifdef GC_WIN32_THREADS
-  /*
-   * `pthreads-win32` library does not support `sigmask`.
-   * So, nothing is required here...
-   */
-#    else
+#    if defined(PTHREAD_STOP_WORLD_IMPL) && !defined(NACL)
   sigset_t fudged_set;
+#    endif
 
   INIT_REAL_SYMS();
+#    if defined(PTHREAD_STOP_WORLD_IMPL) && !defined(NACL)
   if (LIKELY(set != NULL) && (how == SIG_BLOCK || how == SIG_SETMASK)) {
     int sig_suspend = GC_get_suspend_signal();
 
@@ -2392,7 +2497,7 @@ GC_unregister_my_thread_inner(GC_thread me)
                 THREAD_ID_TO_VPTR(me->id), (void *)me, GC_count_threads());
 #  endif
   GC_ASSERT(!KNOWN_FINISHED(me));
-#  if defined(THREAD_LOCAL_ALLOC)
+#  ifdef THREAD_LOCAL_ALLOC
   GC_destroy_thread_local(&me->tlfs);
 #  endif
 #  ifdef NACL
@@ -2437,19 +2542,24 @@ GC_unregister_my_thread(void)
   GC_ASSERT(!GC_win32_dll_threads
             || THREAD_ID_EQUAL(GC_main_thread_id, thread_id_self()));
 #  endif
-
-  LOCK();
-  DISABLE_CANCEL(cancel_state);
   /*
-   * Wait for any collection that may be marking from our stack to complete
-   * before we remove this thread.
+   * `GC_lock()` might sleep in `nanosleep()`, which is a cancellation point,
+   * thus cancellation is disabled before acquiring the allocator lock.
+   * Otherwise, a pending cancellation request would terminate the thread here
+   * leaving it registered.
    */
-  GC_wait_for_gc_completion(FALSE);
+  DISABLE_CANCEL(cancel_state);
+  LOCK();
+  /*
+   * Wait until no collection is in progress (and, hence, no part of our
+   * stack is still on the mark stack) before we remove this thread.
+   */
+  GC_wait_for_gc_completion();
   me = GC_self_thread_inner();
   GC_ASSERT(THREAD_ID_EQUAL(me->id, thread_id_self()));
   GC_unregister_my_thread_inner(me);
-  RESTORE_CANCEL(cancel_state);
   UNLOCK();
+  RESTORE_CANCEL(cancel_state);
   return GC_SUCCESS;
 }
 
@@ -2633,12 +2743,20 @@ GC_thread_exit_proc(void *arg)
   GC_log_printf("Called GC_thread_exit_proc on %p, gc_thread= %p\n",
                 THREAD_ID_TO_VPTR(me->id), (void *)me);
 #    endif
-  LOCK();
+  /*
+   * Cancellation is disabled before acquiring the allocator lock, as
+   * `GC_lock()` might sleep in `nanosleep()`, which is a cancellation point.
+   * When the thread start routine returns, this function is called by
+   * `pthread_cleanup_pop(1)` after it is removed from the cleanup stack,
+   * thus a pending cancellation request acted on here would terminate the
+   * thread without unregistering it.
+   */
   DISABLE_CANCEL(cancel_state);
-  GC_wait_for_gc_completion(FALSE);
+  LOCK();
+  GC_wait_for_gc_completion();
   GC_unregister_my_thread_inner(me);
-  RESTORE_CANCEL(cancel_state);
   UNLOCK();
+  RESTORE_CANCEL(cancel_state);
 }
 
 #    define GC_wrap_pthread_join WRAP_FUNC(pthread_join)
@@ -2926,37 +3044,54 @@ GC_wrap_pthread_create(pthread_t *new_thread,
 
 #  endif /* GC_PTHREADS && !PLATFORM_THREADS && !SN_TARGET_PSP2 */
 
-#  if ((defined(GC_PTHREADS_PARAMARK) || defined(USE_PTHREAD_LOCKS)) \
-       && !defined(NO_PTHREAD_TRYLOCK))                              \
-      || defined(USE_SPIN_LOCK)
+#  if defined(GC_LOCK_IMPL_NEEDED) && defined(USE_SPIN_LOCK)               \
+      || (((defined(PARALLEL_MARK) && defined(THREAD_SANITIZER)            \
+            && defined(GC_ASSERTIONS) && defined(CAN_CALL_ATFORK))         \
+           || (defined(GC_LOCK_IMPL_NEEDED) && defined(USE_PTHREAD_LOCKS)) \
+           || defined(GC_PTHREADS_PARAMARK))                               \
+          && !defined(NO_PTHREAD_TRYLOCK))
+
+/* Something that is unlikely to be optimized away, at least. */
+#    if defined(AARCH64) && defined(__GNUC__)
+/* Note: `isb` is the usual longer hint compared to `yield`. */
+#      define SPIN_HINT() __asm__ __volatile__("isb" : : : "memory")
+#    elif (defined(I386) || defined(X86_64)) && defined(__GNUC__)
+#      define SPIN_HINT() __asm__ __volatile__("pause" : : : "memory")
+#    elif (defined(I386) || defined(X86_64)) && defined(_MSC_VER) \
+        && (_MSC_VER >= 1900 /*< VS 2015+ */)
+#      include <intrin.h> /*< for `_mm_pause()` */
+#      define SPIN_HINT() _mm_pause()
+#    elif defined(__GNUC__) /*< for other CPU architectures */
+#      define SPIN_HINT() __asm__ __volatile__("" : : : "memory")
+#    else
+#      define SPIN_HINT() GC_noop1(0)
+#    endif
+
 /*
  * Spend a few cycles in a way that cannot introduce contention with
  * other threads.
  */
 #    define GC_PAUSE_SPIN_CYCLES 10
+
 STATIC void
 GC_pause(void)
 {
   int i;
 
-  for (i = 0; i < GC_PAUSE_SPIN_CYCLES; ++i) {
-    /* Something that is unlikely to be optimized away. */
-#    if defined(AO_HAVE_compiler_barrier) && !defined(BASE_ATOMIC_OPS_EMULATED)
-    AO_compiler_barrier();
-#    else
-    GC_noop1(i);
-#    endif
-  }
+  for (i = 0; i < GC_PAUSE_SPIN_CYCLES; ++i)
+    SPIN_HINT();
 }
-#  endif /* USE_SPIN_LOCK || !NO_PTHREAD_TRYLOCK */
+#  endif
 
 #  ifndef SPIN_MAX
 /* Maximum number of calls to `GC_pause()` before give up. */
 #    define SPIN_MAX 128
 #  endif
 
-#  if (!defined(USE_SPIN_LOCK) && !defined(NO_PTHREAD_TRYLOCK) \
-       && defined(USE_PTHREAD_LOCKS))                          \
+#  if (defined(PARALLEL_MARK) && defined(THREAD_SANITIZER)           \
+       && defined(GC_ASSERTIONS) && defined(CAN_CALL_ATFORK))        \
+      || (defined(GC_LOCK_IMPL_NEEDED) && defined(USE_PTHREAD_LOCKS) \
+          && !defined(NO_PTHREAD_TRYLOCK))                           \
       || defined(GC_PTHREADS_PARAMARK)
 /*
  * If we do not want to use the below spinlock implementation, either
@@ -3017,7 +3152,7 @@ GC_generic_lock(pthread_mutex_t *lock)
 #    endif
   pthread_mutex_lock(lock);
 }
-#  endif /* !USE_SPIN_LOCK || ... */
+#  endif
 
 #  if defined(GC_PTHREADS) && !defined(GC_WIN32_THREADS)
 GC_INNER volatile unsigned char GC_collecting = FALSE;
@@ -3037,7 +3172,16 @@ GC_INNER volatile unsigned char GC_collecting = FALSE;
 GC_INNER unsigned long GC_lock_holder = NO_THREAD;
 #  endif
 
-#  if defined(USE_SPIN_LOCK)
+#  if defined(USE_PTHREAD_LOCKS) && !defined(USE_SPIN_LOCK)
+#    ifdef USE_RWLOCK
+GC_INNER pthread_rwlock_t GC_allocate_ml = PTHREAD_RWLOCK_INITIALIZER;
+#    else
+GC_INNER pthread_mutex_t GC_allocate_ml = PTHREAD_MUTEX_INITIALIZER;
+#    endif
+#  endif
+
+#  ifdef GC_LOCK_IMPL_NEEDED
+#    ifdef USE_SPIN_LOCK
 /*
  * Reasonably fast spin locks.  Basically the same implementation as
  * in STL `alloc.h` file.  This is not really the right way to do this
@@ -3045,10 +3189,10 @@ GC_INNER unsigned long GC_lock_holder = NO_THREAD;
  */
 
 /* Spin cycles if we suspect we are running on an uniprocessor. */
-#    define low_spin_max 30
+#      define low_spin_max 30
 
 /* Spin cycles for a multiprocessor. */
-#    define high_spin_max SPIN_MAX
+#      define high_spin_max SPIN_MAX
 
 static volatile AO_t spin_max = low_spin_max;
 
@@ -3102,7 +3246,7 @@ yield:
      * spins.  (Under Linux 2.4, this happens only for real-time processes.)
      * We want to minimize both behaviors here.
      */
-#    define SLEEP_THRESHOLD 12
+#      define SLEEP_THRESHOLD 12
 
     if (i < SLEEP_THRESHOLD) {
       sched_yield();
@@ -3123,36 +3267,24 @@ yield:
   }
 }
 
-#  elif defined(USE_PTHREAD_LOCKS)
-#    ifdef USE_RWLOCK
-GC_INNER pthread_rwlock_t GC_allocate_ml = PTHREAD_RWLOCK_INITIALIZER;
 #    else
-GC_INNER pthread_mutex_t GC_allocate_ml = PTHREAD_MUTEX_INITIALIZER;
-#    endif
-
-#    ifndef NO_PTHREAD_TRYLOCK
 GC_INNER void
 GC_lock(void)
 {
+#      ifndef NO_PTHREAD_TRYLOCK
   if (1 == GC_nprocs || is_collecting()) {
     pthread_mutex_lock(&GC_allocate_ml);
   } else {
     GC_generic_lock(&GC_allocate_ml);
   }
-}
-#    elif defined(GC_ASSERTIONS)
-GC_INNER void
-GC_lock(void)
-{
-#      ifdef USE_RWLOCK
+#      elif defined(USE_RWLOCK)
   (void)pthread_rwlock_wrlock(&GC_allocate_ml); /*< exclusive */
 #      else
   pthread_mutex_lock(&GC_allocate_ml);
 #      endif
 }
-#    endif /* NO_PTHREAD_TRYLOCK && GC_ASSERTIONS */
-
-#  endif /* !USE_SPIN_LOCK && USE_PTHREAD_LOCKS */
+#    endif
+#  endif /* GC_LOCK_IMPL_NEEDED */
 
 #  ifdef GC_PTHREADS_PARAMARK
 

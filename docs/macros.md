@@ -5,7 +5,6 @@ deal with platform dependencies.  This violates a number of known coding
 standards.  On the other hand, it seems to be the only practical way to
 support this many platforms without excessive code duplication.
 
-
 ## Basic guidelines
 
 A few guidelines have mostly been followed in order to keep this manageable:
@@ -28,7 +27,6 @@ A few guidelines have mostly been followed in order to keep this manageable:
 Many of the tested configuration macros are at least somewhat defined in
 either `include/config.h.in` or in `Makefile.direct`.  Below is an attempt at
 documenting these macros.
-
 
 ## Macros tested during client build
 
@@ -119,7 +117,6 @@ redefining thread primitives to invoke the `GC_` wrappers instead.
 threads.  If not defined or defined to zero, then the collector decides based
 on the number of total CPU cores.  Has no effect unless the collector is built
 with `PARALLEL_MARK` macro defined.
-
 
 ## Macros tested at collector build
 
@@ -514,17 +511,23 @@ possible.
 
 `DARWIN_PARSE_STACK` - Causes the Darwin port to discover thread stack bounds
 by walking the stack frames (if supported), instead of using the same approach
-as other `pthreads` ports.  Might be needed to make task-threads-based thread
-registration possible.
+as other `pthreads` ports.  Also, causes the Darwin port to use task-based
+threads discovery during stop-the-world.
 
-`GC_NO_THREADS_DISCOVERY` (Darwin and Win32+DLL only) - Excludes DllMain-based
-(on Windows) and task-threads-based (on Darwin) thread registration support.
+`GC_NO_THREADS_DISCOVERY` (Win32+DLL only) - Excludes DllMain-based thread
+registration support.
 
-`GC_DISCOVER_TASK_THREADS` (Darwin and Win32+DLL only) - Forces to compile
-the collector with the implicitly turned on task-threads-based (on Darwin) or
-DllMain-based (on Windows) approach of threads registering.  Only for
-compatibility and for the case when it is not possible to call
+`GC_DISCOVER_TASK_THREADS` (Win32+DLL only) - Forces to compile the collector
+with the implicitly turned on DllMain-based approach of threads registering.
+Only for compatibility and for the case when it is not possible to call
 `GC_use_threads_discovery()` early (before other garbage collector calls).
+
+`USE_ASM_SEH` (Win32 gcc/x86 only) - Use the asm implementation of the Windows
+SEH (structured exception handling) `__try`/`__except` instead of the
+`AddVectoredExceptionHandler`/`longjmp`-based approach to recover from faults
+in `GC_mark_some()`.  Requires the collector (or `mark.c` file, at least) to
+be built with GCC/Clang `-fno-omit-frame-pointer` option (the implementation
+relies on the standard function prologue and a non-omitted frame pointer).
 
 `USE_PROC_FOR_LIBRARIES` (Linux and Solaris only) - Causes the collector to
 treat writable memory mappings (as reported by `/proc`) as roots, if it does
@@ -569,12 +572,13 @@ library (containing `MessageBox()` entry).
 `GC_PREFER_MPROTECT_VDB` - Causes `MPROTECT_VDB` to be chosen in case of
 multiple virtual dirty bit strategies are implemented (at present useful on
 Win32, Solaris and Linux to force `MPROTECT_VDB` strategy instead of the
-default `GWW_VDB`, `PROC_VDB` or `SOFT_VDB` ones, respectively).
+default `GWW_VDB`, `PROC_VDB`, `SOFT_VDB` and `UFFDWP_VDB` ones,
+respectively).
 
 `DONT_PROTECT_PTRFREE` - Prevents mixing heap blocks with and without pointers
-in a page, thus avoid protecting pointer-free pages (at the expense of
-potentially bigger heap size).  Has no effect unless MPROTECT_VDB is defined
-and the page is larger than the heap block.
+in a page, thus avoid protecting pointer-free pages using `mprotect()` (at the
+expense of potentially bigger heap size).  Has no effect unless `MPROTECT_VDB`
+is defined and the page is larger than the heap block.
 
 `CHECK_SOFT_VDB` - Turns on both `MPROTECT_VDB` and `SOFT_VDB` virtual dirty
 bit strategies to check whether they are consistent.  Use only for debugging

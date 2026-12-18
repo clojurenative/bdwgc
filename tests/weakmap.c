@@ -238,7 +238,8 @@ weakmap_add(struct weakmap *wm, void *obj, size_t obj_size)
   }
 
   /* Create new object. */
-  new_base = (void **)GC_generic_malloc(sizeof(void *) + wm->obj_size,
+  new_base = (void **)GC_generic_malloc((wm->obj_size + 2 * sizeof(void *) - 1)
+                                            & ~(sizeof(void *) - 1),
                                         (int)wm->weakobj_kind);
   CHECK_OUT_OF_MEMORY(new_base);
   *new_base = CPTR_SET_FLAGS(wm, FINALIZER_CLOSURE_FLAG);
@@ -270,7 +271,7 @@ weakmap_disclaim(void *obj_base)
 {
   struct weakmap *wm;
   struct weakmap_link **link;
-  void *header;
+  const void *header;
   void *obj;
   unsigned h;
 
@@ -490,8 +491,8 @@ main(void)
   GC_set_mprotect_vdb_allowed(0);
 #endif
   GC_INIT();
-  /* Register the displacements. */
-  GC_init_finalized_malloc();
+  GC_register_displacement(sizeof(void *));
+  GC_register_displacement(FINALIZER_CLOSURE_FLAG);
 
 #ifndef NO_INCREMENTAL
   GC_enable_incremental();

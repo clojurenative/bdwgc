@@ -2,7 +2,7 @@
  * Copyright 1988, 1989 Hans-J. Boehm, Alan J. Demers
  * Copyright (c) 1991-1995 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 2000 by Hewlett-Packard Company.  All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -71,7 +71,7 @@ GC_noop1_ptr(volatile void *p)
  * mark descriptors.  Note: `GC_obj_kinds[NORMAL].ok_descriptor` is
  * adjusted in `GC_init()` for `EXTRA_BYTES`.
  */
-GC_INNER struct obj_kind GC_obj_kinds[MAXOBJKINDS] = {
+GC_INNER /* `GC_VAR_ATTR` */ struct obj_kind GC_obj_kinds[MAXOBJKINDS] = {
   /* `PTRFREE` */
   { &GC_aobjfreelist[0], 0 /*< filled in dynamically */,
     /* `0 |` */ GC_DS_LENGTH, FALSE,
@@ -131,7 +131,7 @@ GC_reset_obj_kinds(void)
  * The number of dirty pages we marked from, excluding pointer-free pages,
  * etc.  Used for logging only.
  */
-STATIC word GC_n_rescuing_pages = 0;
+STATIC GC_VAR_ATTR word GC_n_rescuing_pages = 0;
 #endif
 
 GC_API void GC_CALL
@@ -281,12 +281,20 @@ clear_marks_for_block(struct hblk *h, void *dummy)
 
 /* Slow but general routines for setting/clearing/getting mark bits. */
 
+GC_INLINE size_t
+GC_get_hhdr_mark_bit_no(hdr **phhdr, const void *p)
+{
+  const struct hblk *h = HBLKPTR(p);
+
+  *phhdr = HDR(h);
+  return MARK_BIT_NO((size_t)((ptr_t)p - (ptr_t)h), (*phhdr)->hb_sz);
+}
+
 GC_API void GC_CALL
 GC_set_mark_bit(const void *p)
 {
-  struct hblk *h = HBLKPTR(p);
-  hdr *hhdr = HDR(h);
-  size_t bit_no = MARK_BIT_NO((size_t)((ptr_t)p - (ptr_t)h), hhdr->hb_sz);
+  hdr *hhdr;
+  size_t bit_no = GC_get_hhdr_mark_bit_no(&hhdr, p);
 
   if (!mark_bit_from_hdr(hhdr, bit_no)) {
     set_mark_bit_from_hdr(hhdr, bit_no);
@@ -297,9 +305,8 @@ GC_set_mark_bit(const void *p)
 GC_API void GC_CALL
 GC_clear_mark_bit(const void *p)
 {
-  struct hblk *h = HBLKPTR(p);
-  hdr *hhdr = HDR(h);
-  size_t bit_no = MARK_BIT_NO((size_t)((ptr_t)p - (ptr_t)h), hhdr->hb_sz);
+  hdr *hhdr;
+  size_t bit_no = GC_get_hhdr_mark_bit_no(&hhdr, p);
 
   if (mark_bit_from_hdr(hhdr, bit_no)) {
     size_t n_marks = hhdr->hb_n_marks;
@@ -324,9 +331,8 @@ GC_clear_mark_bit(const void *p)
 GC_API int GC_CALL
 GC_is_marked(const void *p)
 {
-  struct hblk *h = HBLKPTR(p);
-  hdr *hhdr = HDR(h);
-  size_t bit_no = MARK_BIT_NO((size_t)((ptr_t)p - (ptr_t)h), hhdr->hb_sz);
+  hdr *hhdr;
+  size_t bit_no = GC_get_hhdr_mark_bit_no(&hhdr, p);
 
   return (int)mark_bit_from_hdr(hhdr, bit_no); /*< 0 or 1 */
 }
@@ -339,8 +345,43 @@ GC_clear_marks(void)
 
   GC_apply_to_all_blocks(clear_marks_for_block, NULL);
   GC_objects_are_marked = FALSE;
+  GC_invalidate_mark_stack(); /*< flush mark stack */
+}
+
+static void
+reset_mark_scan(void)
+{
   GC_mark_state = MS_INVALID;
-  GC_scan_ptr = NULL;
+  GC_scan_ptr = NULL; /*< restart heap scan */
+#ifdef ENABLE_DISCLAIM
+  /*
+   * Request the unconditional-marking pass to be redone before the rescan
+   * of the marked objects, so that blocks of the kinds requiring
+   * unconditional marking (e.g., the one used by `GC_finalized_malloc`)
+   * are re-pushed even when the mark bits have not been cleared (as in
+   * partial collections).  The request is ignored by `GC_mark_some()`
+   * if no such kinds are registered.
+   */
+  GC_uncond_rescan_needed = TRUE;
+#endif
+}
+
+GC_INNER void
+GC_invalidate_mark_stack(void)
+{
+  reset_mark_scan();
+  GC_mark_stack_top = GC_mark_stack - 1;
+}
+
+GC_INNER void
+GC_set_valid_ds_mark_obj(const void *p)
+{
+  hdr *hhdr;
+  size_t bit_no = GC_get_hhdr_mark_bit_no(&hhdr, p);
+
+  GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(!hdr_valid_ds_mark(hhdr->hb_valid_ds_bitmap, bit_no));
+  hdr_set_valid_ds_mark(hhdr, bit_no);
 }
 
 GC_INNER void
@@ -397,7 +438,7 @@ push_roots_and_advance(GC_bool push_all, ptr_t cold_gc_frame)
     GC_mark_state = MS_ROOTS_PUSHED;
 }
 
-STATIC GC_on_mark_stack_empty_proc GC_on_mark_stack_empty = 0;
+STATIC GC_VAR_ATTR GC_on_mark_stack_empty_proc GC_on_mark_stack_empty = 0;
 
 GC_API void GC_CALL
 GC_set_on_mark_stack_empty(GC_on_mark_stack_empty_proc fn)
@@ -424,7 +465,16 @@ GC_get_on_mark_stack_empty(void)
  * handler, in case of a root segment is unmapped by the OS asynchronously.
  * Note that this code should never generate an incremental GC write fault.
  */
-STATIC GC_bool
+STATIC
+#  ifdef USE_ASM_SEH
+/*
+ * Ensure that the frame of `GC_mark_some()` is not omitted (besides passing
+ * `-fno-omit-frame-pointer` to the compiler), so that the manual unwinding
+ * performed by `mark_ex_handler()` works as expected.
+ */
+GC_ATTR_NOINLINE
+#  endif
+GC_bool
 GC_mark_some_inner(ptr_t cold_gc_frame)
 #else
 GC_INNER GC_bool
@@ -440,8 +490,8 @@ GC_mark_some(ptr_t cold_gc_frame)
     if (ADDR_GE((ptr_t)GC_mark_stack_top,
                 (ptr_t)(GC_mark_stack_limit - INITIAL_MARK_STACK_SIZE / 2))) {
       /*
-       * Go ahead and mark, even though that might cause us to see more
-       * marked dirty objects later on.  Avoid this in the future.
+       * Go ahead and mark.
+       * TODO: This might cause us to see more marked dirty objects later on.
        */
       GC_mark_stack_too_small = TRUE;
       MARK_FROM_MARK_STACK();
@@ -481,11 +531,11 @@ GC_mark_some(ptr_t cold_gc_frame)
   case MS_ROOTS_PUSHED:
 #ifdef PARALLEL_MARK
     /*
-     * Eventually, incremental marking should run asynchronously
-     * in multiple threads, without acquiring the allocator lock.
-     * For now, parallel marker is disabled if there is a chance that
-     * marking could be interrupted by a client-supplied time limit
-     * or custom stop function.
+     * Eventually, incremental marking should run asynchronously in multiple
+     * threads, without acquiring the allocator lock.
+     * TODO: For now, parallel marker is disabled if there is a chance that
+     * marking could be interrupted by a client-supplied time limit or custom
+     * stop function.
      */
     if (GC_parallel && !GC_parallel_mark_disabled) {
       GC_do_parallel_mark();
@@ -529,6 +579,26 @@ GC_mark_some(ptr_t cold_gc_frame)
       GC_mark_state = MS_PUSH_UNCOLLECTABLE;
       break;
     }
+#ifdef ENABLE_DISCLAIM
+    /*
+     * Redo the unconditional-marking pass which was possibly discarded by
+     * `reset_mark_scan()`, before rescan of the marked objects (whose pushed
+     * content might have been discarded too); but ignore the request if no
+     * kinds requiring unconditional marking are registered.
+     */
+    if (GC_mark_state == MS_INVALID && GC_uncond_rescan_needed) {
+      if (!GC_has_mark_uncond_kinds) {
+        GC_uncond_rescan_needed = FALSE;
+      } else if (ADDR_LT((ptr_t)GC_mark_stack_top,
+                         (ptr_t)(GC_mark_stack + GC_mark_stack_size / 4))) {
+        GC_scan_ptr = GC_push_next_marked_uncollectable(GC_scan_ptr);
+        if (NULL == GC_scan_ptr)
+          GC_uncond_rescan_needed = FALSE;
+        GC_ASSERT(GC_mark_state == MS_INVALID);
+        break;
+      }
+    }
+#endif
     if (ADDR_GE((ptr_t)GC_mark_stack_top, (ptr_t)GC_mark_stack)) {
       MARK_FROM_MARK_STACK();
       GC_ASSERT(GC_mark_state == MS_PARTIALLY_INVALID
@@ -564,10 +634,53 @@ GC_INNER GC_bool GC_parallel_mark_disabled = FALSE;
 #endif
 
 #ifdef WRAP_MARK_SOME
+#  ifdef USE_ASM_SEH
+#    include <excpt.h> /*< for `EXCEPTION_DISPOSITION`, etc. */
+
+/*
+ * The registration record placed on the `TEB` exception chain (`fs:0`).
+ * It mimics `EXCEPTION_REGISTRATION` of `excpt.h` file but the `handler`
+ * field is of the `__cdecl` function pointer type as the system invokes
+ * the frame-based exception handler using `__cdecl` on x86 (see also
+ * `_except_handler` declaration in `excpt.h` file).
+ */
+typedef struct {
+  void *prev; /*< the previous record of the `fs:0` chain */
+  EXCEPTION_DISPOSITION(__cdecl *handler)(struct _EXCEPTION_RECORD *, void *,
+                                          struct _CONTEXT *, void *);
+  void *alt_path; /*< the address of the recovery code */
+} ext_ex_regn;
+
+static EXCEPTION_DISPOSITION __cdecl
+mark_ex_handler(struct _EXCEPTION_RECORD *ex_rec, void *est_frame,
+                struct _CONTEXT *context, void *disp_ctxt)
+{
+  UNUSED_ARG(disp_ctxt);
+  if (!IS_WRAP_MARK_EXCEPTION(ex_rec->ExceptionCode))
+    return ExceptionContinueSearch;
+
+  /*
+   * Unwind from the inner function assuming the standard function prologue
+   * (i.e. the collector is expected to be built with `-fno-omit-frame-pointer`
+   * compiler option in this case).
+   */
+  context->Esp = context->Ebp;
+  context->Ebp = *((DWORD *)context->Esp);
+  context->Esp -= 2 * sizeof(DWORD);
+
+  /* Resume execution at the "real" handler within the wrapper function. */
+  context->Eip = (DWORD)(((ext_ex_regn *)est_frame)->alt_path);
+  return ExceptionContinueExecution;
+}
+#  endif
+
 GC_INNER GC_bool
 GC_mark_some(ptr_t cold_gc_frame)
 {
   GC_bool ret_val;
+#  ifdef USE_ASM_SEH
+  ext_ex_regn er;
+#  endif
 
   if (GC_no_dls) {
     ret_val = GC_mark_some_inner(cold_gc_frame);
@@ -588,14 +701,44 @@ GC_mark_some(ptr_t cold_gc_frame)
      * and disappears while we are marking it.  This seems extremely
      * difficult to avoid otherwise.
      */
-#  ifndef NO_SEH_AVAILABLE
+#  ifdef USE_ASM_SEH
+    /*
+     * Manually install an exception handler since GCC does not support
+     * Structured Exception Handling (SEH) on Windows.
+     */
+#    if GC_GNUC_PREREQ(4, 7) || GC_CLANG_PREREQ(3, 3)
+#      pragma GCC diagnostic push
+    /* Suppress "taking the address of label is non-standard" warning. */
+#      if defined(__clang__) || GC_GNUC_PREREQ(6, 0)
+#        pragma GCC diagnostic ignored "-Wpedantic"
+#      else
+#        pragma GCC diagnostic ignored "-pedantic"
+#      endif
+    er.alt_path = &&handle_ex;
+#      pragma GCC diagnostic pop
+#    else
+    er.alt_path = &&handle_ex;
+#    endif
+    er.handler = mark_ex_handler;
+    __asm__ __volatile__("movl %%fs:0, %0" : "=r"(er.prev));
+    __asm__ __volatile__("movl %0, %%fs:0" : : "r"(&er));
+    ret_val = GC_mark_some_inner(cold_gc_frame);
+    /*
+     * Prevent GCC from considering the following code unreachable and
+     * thus eliminating it.
+     */
+    if (0 == er.alt_path)
+      goto handle_ex;
+    /* Uninstall the exception handler. */
+    __asm__ __volatile__("mov %0, %%fs:0" : : "r"(er.prev));
+#  elif !defined(NO_SEH_AVAILABLE)
 #    if GC_CLANG_PREREQ(3, 6)
 #      pragma GCC diagnostic push
 #      pragma GCC diagnostic ignored "-Wlanguage-extension-token"
 #    endif
     __try {
       ret_val = GC_mark_some_inner(cold_gc_frame);
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
+    } __except (IS_WRAP_MARK_EXCEPTION(GetExceptionCode())
                     ? EXCEPTION_EXECUTE_HANDLER
                     : EXCEPTION_CONTINUE_SEARCH) {
       goto handle_ex;
@@ -626,11 +769,14 @@ GC_mark_some(ptr_t cold_gc_frame)
 
 handle_ex:
   /* Exception handler starts here for all cases. */
-#  if defined(NO_SEH_AVAILABLE)
+#  ifdef USE_ASM_SEH
+  /* Uninstall the exception handler (which is still on the chain). */
+  __asm__ __volatile__("mov %0, %%fs:0" : : "r"(er.prev));
+#  elif defined(NO_SEH_AVAILABLE)
   GC_reset_fault_handler();
 #  endif
   {
-    static word warned_gc_no;
+    static GC_VAR_ATTR word warned_gc_no;
 
     /* Report caught `ACCESS_VIOLATION`, once per collection. */
     if (warned_gc_no != GC_gc_no) {
@@ -656,23 +802,15 @@ handle_thr_start:
     GC_push_root_idx_p1 = 0;
   }
 #  endif
-  GC_invalidate_mark_state();
-  GC_scan_ptr = NULL;
+  GC_invalidate_mark_stack();
   return FALSE;
 }
 #endif /* WRAP_MARK_SOME */
 
-GC_INNER void
-GC_invalidate_mark_state(void)
-{
-  GC_mark_state = MS_INVALID;
-  GC_mark_stack_top = GC_mark_stack - 1;
-}
-
 STATIC mse *
 GC_signal_mark_stack_overflow(mse *msp)
 {
-  GC_mark_state = MS_INVALID;
+  reset_mark_scan();
 #ifdef PARALLEL_MARK
   /*
    * We are using a `local_mark_stack` in parallel mode, so do
@@ -857,6 +995,18 @@ GC_mark_from(mse *mark_stack_top, const mse *mark_stack, mse *mark_stack_limit)
           if (UNLIKELY(NULL == type_descr)) {
             mark_stack_top--;
             continue;
+          }
+          if (IS_INDIR_PER_OBJ_DESCR(descr)) {
+            /* Use the bitmap to check if the object is on a free list. */
+            hdr *hhdr;
+            size_t bit_no = GC_get_hhdr_mark_bit_no(&hhdr, current_p);
+            const valid_ds_bitmap_t *bitmap = hhdr->hb_valid_ds_bitmap;
+
+            if (bitmap != NULL
+                && UNLIKELY(!hdr_valid_ds_mark(bitmap, bit_no))) {
+              mark_stack_top--;
+              continue;
+            }
           }
           descr = *(word *)(type_descr
                             - ((GC_signed_word)descr
@@ -1147,7 +1297,7 @@ GC_return_mark_stack(mse *low, mse *high)
   if ((word)(my_start - GC_mark_stack + stack_size)
       > (word)GC_mark_stack_size) {
     GC_COND_LOG_PRINTF("No room to copy back mark stack\n");
-    GC_mark_state = MS_INVALID;
+    reset_mark_scan();
     GC_mark_stack_too_small = TRUE;
     /* We drop the local mark stack.  We will fix things later. */
   } else {
@@ -1454,7 +1604,11 @@ alloc_mark_stack(size_t n)
       GC_COND_LOG_PRINTF("Grew mark stack to %lu frames\n",
                          (unsigned long)GC_mark_stack_size);
     } else {
+#ifdef CPPCHECK
+      WARN("Failed to grow mark stack\n", 0);
+#else
       WARN("Failed to grow mark stack to %" WARN_PRIuPTR " frames\n", n);
+#endif
     }
   } else if (NULL == new_stack) {
     GC_err_printf("No space for mark stack\n");
@@ -1471,6 +1625,26 @@ GC_INNER void
 GC_mark_init(void)
 {
   alloc_mark_stack(INITIAL_MARK_STACK_SIZE);
+}
+
+GC_INNER void
+GC_mark_stack_remove_range(ptr_t b, ptr_t e)
+{
+  mse *entry = GC_mark_stack;
+  mse *mark_stack_top = GC_mark_stack_top;
+
+  GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(b != NULL && ADDR_LT(b, e));
+  while (ADDR_GE((ptr_t)mark_stack_top, (ptr_t)entry)) {
+    if (ADDR_INSIDE(entry->mse_start, b, e)) {
+      entry->mse_start = mark_stack_top->mse_start;
+      entry->mse_descr = mark_stack_top->mse_descr;
+      mark_stack_top--;
+    } else {
+      entry++;
+    }
+  }
+  GC_mark_stack_top = mark_stack_top;
 }
 
 GC_API void GC_CALL
@@ -1836,7 +2010,8 @@ GC_push_all_stack(void *bottom, void *top)
   GC_ASSERT(I_HOLD_LOCK());
   if (GC_all_interior_pointers
 #  if defined(THREADS) && defined(MPROTECT_VDB)
-      && !GC_auto_incremental
+      /* TODO: Should we avoid `GC_push_all()` if using `userfaultfd`? */
+      && !GC_is_mprotect_vdb()
 #  endif
       && ADDR_LT((ptr_t)GC_mark_stack_top,
                  (ptr_t)(GC_mark_stack_limit - INITIAL_MARK_STACK_SIZE / 8))) {
@@ -2094,7 +2269,19 @@ GC_push_marked(struct hblk *h, const hdr *hhdr)
   GC_n_rescuing_pages++;
 #endif
   GC_objects_are_marked = TRUE;
-  switch (BYTES_TO_GRANULES(sz)) {
+#ifdef USE_PUSH_MARKED_ACCELERATORS
+  /*
+   * The accelerated paths below ignore `hb_descr` and just scan every word
+   * of the object conservatively.  That is a safe superset for length and
+   * bitmap descriptors, but not for a mark procedure: it may derive referents
+   * that are not stored as plain aligned pointers.  Force such blocks down
+   * the general path which honors the descriptor.
+   */
+  switch (UNLIKELY((hhdr->hb_descr & GC_DS_TAGS) == GC_DS_PROC)
+              ? 0
+              : BYTES_TO_GRANULES(sz))
+#endif
+  {
 #ifdef USE_PUSH_MARKED_ACCELERATORS
   case 1:
     GC_push_marked1(h, hhdr);
@@ -2108,11 +2295,9 @@ GC_push_marked(struct hblk *h, const hdr *hhdr)
     GC_push_marked4(h, hhdr);
     break;
 #    endif
-#  endif /* !UNALIGNED_PTRS */
-#else
-  case 1: /*< to suppress "switch statement contains no case" warning */
-#endif
+#  endif
   default:
+#endif
     plim = sz > MAXOBJBYTES ? h->hb_body
                             : CAST_THRU_UINTPTR(ptr_t, (h + 1)->hb_body) - sz;
     mark_stack_top = GC_mark_stack_top;
@@ -2219,15 +2404,27 @@ GC_push_next_marked(struct hblk *h)
 }
 
 #ifndef GC_DISABLE_INCREMENTAL
-/* Identical to `GC_push_next_marked`, but mark only from dirty pages. */
+/*
+ * Identical to `GC_push_next_marked`, but mark only from dirty pages
+ * (unless the incremental mode was turned off in the course of the
+ * ongoing collection).
+ */
 STATIC struct hblk *
 GC_push_next_marked_dirty(struct hblk *h)
 {
   const hdr *hhdr;
 
   GC_ASSERT(I_HOLD_LOCK());
-  if (!GC_incremental)
-    ABORT("Dirty bits not set up");
+  if (UNLIKELY(!GC_incremental)) {
+    /*
+     * The incremental mode could be turned off (e.g. by a fork handler)
+     * while the current collection is still in progress.  In this case,
+     * simply push objects from all marked pages (as done by a fully
+     * non-incremental collection) instead of aborting.
+     */
+    GC_COND_LOG_PRINTF("Dirty bits not set up: scanning all marked pages\n");
+    return GC_push_next_marked(h);
+  }
   for (;; h += OBJ_SZ_TO_BLOCKS(hhdr->hb_sz)) {
     hhdr = HDR(h);
     if (UNLIKELY(IS_FORWARDING_ADDR_OR_NIL(hhdr) || HBLK_IS_FREE(hhdr))) {

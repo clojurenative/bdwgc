@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 2000-2004 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2009-2025 Ivan Maidanski
+ * Copyright (c) 2009-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -35,7 +35,10 @@
 
 #ifdef CPPCHECK
 #  undef CLOCKS_PER_SEC
+#  undef DATASTART_USES_XGETDATASTART
 #  undef FIXUP_POINTER
+#  undef GWW_VDB
+#  undef HBLKSIZE
 #  undef POINTER_MASK
 #  undef POINTER_SHIFT
 #  undef _MAX_PATH
@@ -194,6 +197,11 @@ EXTERN_C_BEGIN
 #    define NOSYS
 #    define mach_type_known
 #  endif
+#endif
+#if defined(__csky__) && !defined(LINUX)
+#  define CSKY
+#  define NOSYS
+#  define mach_type_known
 #endif
 #if defined(__riscv) && !defined(ANY_BSD) && !defined(LINUX)
 #  define RISCV
@@ -367,7 +375,8 @@ EXTERN_C_BEGIN
 #  define MSWINCE
 #  define mach_type_known
 #else
-#  if ((defined(_MSDOS) || defined(_MSC_VER)) && (_M_IX86 >= 300))          \
+#  if ((defined(_MSDOS) || defined(_MSC_VER)) && defined(_M_IX86)           \
+       && _M_IX86 >= 300)                                                   \
       || (defined(_WIN32) && !defined(__CYGWIN32__) && !defined(__CYGWIN__) \
           && !defined(__INTERIX) && !defined(SYMBIAN))                      \
       || defined(__MINGW32__)
@@ -514,6 +523,9 @@ EXTERN_C_BEGIN
 #    define CRIS
 #  endif
 #  define mach_type_known
+#elif defined(__csky__) && defined(LINUX)
+#  define CSKY
+#  define mach_type_known
 #elif defined(__e2k__) && defined(LINUX)
 #  define E2K
 #  define mach_type_known
@@ -545,7 +557,9 @@ EXTERN_C_BEGIN
 #  define mach_type_known
 #elif (defined(__NIOS2__) || defined(__NIOS2) || defined(__nios2__)) \
     && defined(LINUX)
-#  define NIOS2 /*< Altera NIOS2 */
+#  ifndef NIOS2
+#    define NIOS2
+#  endif
 #  define mach_type_known
 #elif defined(__or1k__) && defined(LINUX)
 #  define OR1K /*< OpenRISC (or1k) */
@@ -605,6 +619,7 @@ EXTERN_C_BEGIN
  *     `OPENBSD`, `QNX`, `SN_TARGET_PSP2`, `SYMBIAN`);
  *   - `AVR32`: Atmel RISC (running `LINUX`);
  *   - `CRIS`: Axis Etrax (running `LINUX`);
+ *   - `CSKY`: C-SKY (running `LINUX`, `NOSYS` environment);
  *   - `E2K`: Elbrus 2000 32/64-bit (running `LINUX`);
  *   - `HEXAGON`: Qualcomm Hexagon (running `LINUX`);
  *   - `HP_PA`: HP9000/700 and HP9000/800 32/64-bit (running `HPUX`, `LINUX`,
@@ -641,8 +656,8 @@ EXTERN_C_BEGIN
  *   - `TILEGX`: Tilera TILE-Gx 32/64-bit (running `LINUX`);
  *   - `TILEPRO`: Tilera TILEPro (running `LINUX`);
  *   - `VAX`: DEC VAX (running `BSD`, `ULTRIX`);
- *   - `WEBASSEMBLY`: WebAssembly/Wasm (running `EMSCRIPTEN` environment,
- *     `WASI` environment);
+ *   - `WEBASSEMBLY`: WebAssembly/Wasm 32/64-bit (running `EMSCRIPTEN`
+ *     environment, `WASI` environment);
  *   - `X86_64`: AMD x86-64 ILP32/64-bit (running `COSMO` environment,
  *     `CYGWIN` environment, `DARWIN` (macOS), `FREEBSD`, `HAIKU`, `HURD`,
  *     `LINUX`, `MSWIN32`, `MSWIN_XBOX1`, `NETBSD`, `OPENBSD`,
@@ -743,7 +758,8 @@ EXTERN_C_BEGIN
  *   - `GWW_VDB`: use Win32 `GetWriteWatch` primitive;
  *   - `MPROTECT_VDB`: write-protect the heap and catch faults;
  *   - `PROC_VDB`: use the SVR4 `/proc` primitives to read dirty bits;
- *   - `SOFT_VDB`: use the Linux `/proc` primitives to track dirty bits.
+ *   - `SOFT_VDB`: use the Linux `/proc` primitives to track dirty bits;
+ *   - `UFFDWP_VDB`: use Linux `userfaultfd` subsystem in write-protect mode.
  *
  * The first and second one may be combined, in which case a runtime
  * selection will be made, based on `GetWriteWatch` availability.
@@ -801,10 +817,6 @@ EXTERN_C_BEGIN
              & ~((GC_uintptr_t)(b) - (GC_uintptr_t)1)))
 #endif
 
-#ifdef CPPCHECK
-#  undef DATASTART_USES_XGETDATASTART
-#endif
-
 /*
  * If available, we can use `__builtin_unwind_init()` to push the relevant
  * registers onto the stack.
@@ -812,8 +824,8 @@ EXTERN_C_BEGIN
 #if GC_GNUC_PREREQ(2, 8)                                                   \
     && !GC_GNUC_PREREQ(11, 0) /*< broken at least in 11.2.0 on cygwin64 */ \
     && !defined(__INTEL_COMPILER) && !defined(__PATHCC__)                  \
-    && !defined(__FUJITSU)                    /*< for FX10 system */       \
-    && !(defined(POWERPC) && defined(DARWIN)) /*< for macOS 10.3.9 */      \
+    && !defined(__FUJITSU) /*< for FX10 system */                          \
+    && !(defined(DARWIN) && (defined(AARCH64) || defined(POWERPC)))        \
     && !defined(E2K) && !defined(RTEMS)                                    \
     && !defined(__ARMCC_VERSION) /*< does not exist in armcc gnu emu */    \
     && !(defined(__clang__)                                                \
@@ -891,10 +903,6 @@ extern int _end[];
 #  ifndef TARGET_OS_VISION
 #    define TARGET_OS_VISION 0
 #  endif
-#  if !defined(GC_NO_THREADS_DISCOVERY) && defined(THREADS)
-/* FIXME: task-threads-based stop and push does not work correctly. */
-#    define GC_NO_THREADS_DISCOVERY
-#  endif
 #endif /* DARWIN */
 
 #ifdef EMBOX
@@ -915,7 +923,7 @@ extern int _modules_data_start[], _apps_bss_end[];
 #  ifdef __ELF__
 #    define DYNAMIC_LOADING
 #    if (defined(__DragonFly__) || defined(__FreeBSD_kernel__) \
-         || __FreeBSD__ >= 7)                                  \
+         || (defined(__FreeBSD__) && __FreeBSD__ >= 7))        \
         && !defined(HAVE_DL_ITERATE_PHDR)
 #      define HAVE_DL_ITERATE_PHDR
 #    endif
@@ -1008,19 +1016,30 @@ extern int _end[];
 extern int _end[];
 #    define DATAEND ((ptr_t)_end)
 #  endif
-#  if !defined(REDIRECT_MALLOC) && !defined(E2K)
-/* Requires Linux 2.3.47 or later. */
-#    define MPROTECT_VDB
-#  else
+#  if (defined(AARCH64) || defined(I386) || defined(X86_64)) \
+      && !defined(NO_UFFDWP_VDB) && !defined(UFFDWP_VDB)
+/* TODO: Enable on other architectures. */
+/* TODO: Detect presence of `userfaultfd.h` and macros by `configure`. */
+#    if GC_GLIBC_PREREQ(2, 34) \
+        || (defined(HOST_ANDROID) && __ANDROID_API__ >= 34)
+/* Needs Linux 5.7 and `glibc` 2.34, or Android NDK r25 (API 34), at least. */
+#      define UFFDWP_VDB
+#    endif
+#  endif
+#  if defined(REDIRECT_MALLOC) || defined(ARC) || defined(AVR32)           \
+      || defined(CRIS) || defined(M32R) || defined(NIOS2) || defined(OR1K) \
+      || defined(SH) || defined(TILEGX) || defined(TILEPRO)                \
+      || (defined(GC_THREADS) && (defined(E2K) || defined(HP_PA)))
 /*
  * We seem to get random errors in the incremental mode, possibly because
  * the Linux threads implementation itself is a `malloc` client and cannot
  * deal with the signals.  `fread()` uses `malloc()` too.
- * In case of e2k, unless `-fsemi-spec-ld` (or `-O0`) option is passed
- * to gcc (both when compiling the collector library and the client),
- * a semi-speculative optimization may lead to `SIGILL` (with `ILL_ILLOPN`
- * `si_code`) instead of `SIGSEGV`.
+ * TODO: For e2k, the fault handler causes significant performance degradation
+ * in multi-threaded code.
  */
+#  else
+/* Requires Linux 2.3.47 or later. */
+#    define MPROTECT_VDB
 #  endif
 #endif /* LINUX */
 
@@ -1300,7 +1319,11 @@ extern int etext[];
 #    endif
 #  endif
 #  ifdef NETBSD
-#    define CPP_WORDSZ 32
+#    if defined(__powerpc64__)
+#      define CPP_WORDSZ 64
+#    else
+#      define CPP_WORDSZ 32
+#    endif
 #  endif
 #  ifdef SN_TARGET_PS3
 #    define OS_TYPE "SN_TARGET_PS3"
@@ -2168,12 +2191,14 @@ extern int __data_start[] __attribute__((__weak__));
 #  ifdef DARWIN
 /* OS X, iOS, visionOS */
 #    define STACKBOTTOM MAKE_CPTR(0x16fdfffff)
-#    if (TARGET_OS_IPHONE || TARGET_OS_XR || TARGET_OS_VISION)
+#    if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE \
+         || (defined(TARGET_OS_XR) && TARGET_OS_XR)    \
+         || (defined(TARGET_OS_VISION) && TARGET_OS_VISION))
 /*
  * `MPROTECT_VDB` causes use of non-public API like `exc_server`, this
  * could be a reason for blocking the client application in the store.
  */
-#    elif TARGET_OS_OSX
+#    elif defined(TARGET_OS_OSX) && TARGET_OS_OSX
 #      define MPROTECT_VDB
 #    endif
 #  endif
@@ -2221,7 +2246,11 @@ void *switch_get_mem(size_t lb);
 /* `__data_start` is usually defined in the target linker script. */
 extern int __data_start[];
 #    define DATASTART ((ptr_t)__data_start)
+#    if defined(__NEWLIB__)
 extern void *__stack_base__;
+#    else
+extern int __stack_base__[];
+#    endif
 #    define STACKBOTTOM ((ptr_t)__stack_base__)
 #  endif
 #endif /* AARCH64 */
@@ -2290,8 +2319,13 @@ void *n3ds_get_stack_bottom(void);
 /* `__data_start` is usually defined in the target linker script. */
 extern int __data_start[];
 #    define DATASTART ((ptr_t)__data_start)
+#    if defined(__NEWLIB__)
 /* `__stack_base__` is set in platform `newlib/libc/sys/arm/crt0.S` file. */
 extern void *__stack_base__;
+#    else
+/* `__stack_base__` is a linker script symbol. */
+extern int __stack_base__[];
+#    endif
 #    define STACKBOTTOM ((ptr_t)__stack_base__)
 #  endif
 #  ifdef SYMBIAN
@@ -2510,6 +2544,27 @@ extern int __data_start[] __attribute__((__weak__));
 #  endif
 #endif /* ARC */
 
+#ifdef CSKY
+#  define MACH_TYPE "CSKY"
+#  define CPP_WORDSZ 32
+#  ifdef LINUX
+extern int __data_start[] __attribute__((__weak__));
+#    define DATASTART ((ptr_t)__data_start)
+#  endif
+#  ifdef NOSYS
+#    define OS_TYPE "NOSYS"
+extern char etext[];
+#    define DATASTART ((ptr_t)etext)
+/* FIXME: This is probably wrong. */
+#    define STACKBOTTOM DATASTART
+#    define GETPAGESIZE() 4096
+#    define NO_CLOCK
+#    define NO_GETENV
+#    undef USE_MMAP
+#    undef USE_MUNMAP
+#  endif
+#endif /* CSKY */
+
 #ifdef HEXAGON
 #  define MACH_TYPE "HEXAGON"
 #  define CPP_WORDSZ 32
@@ -2585,10 +2640,11 @@ extern char **environ;
 
 #ifdef WEBASSEMBLY
 #  define MACH_TYPE "WEBASSEMBLY"
-#  if defined(__wasm64__) && !defined(CPPCHECK)
-#    error 64-bit WebAssembly is not yet supported
+#  if defined(__wasm64__)
+#    define CPP_WORDSZ 64
+#  else
+#    define CPP_WORDSZ 32
 #  endif
-#  define CPP_WORDSZ 32
 /*
  * Emscripten does emulate `mmap` and `munmap`, but those should not be
  * used in the collector, since WebAssembly lacks the native support of
@@ -2764,8 +2820,7 @@ extern int __end__[];
 #  define SVR4
 #endif
 
-#if !defined(DYNAMIC_LOADING) && defined(GC_DONT_REGISTER_MAIN_STATIC_DATA) \
-    || (defined(OPENBSD) && defined(CPPCHECK))
+#if !defined(DYNAMIC_LOADING) && defined(GC_DONT_REGISTER_MAIN_STATIC_DATA)
 #  undef DATASTART_USES_XGETDATASTART
 #endif
 
@@ -2800,7 +2855,7 @@ EXTERN_C_BEGIN
 #  endif
 #endif /* !ANY_MSWIN && !GETPAGESIZE */
 
-#if defined(HOST_ANDROID) && !(__ANDROID_API__ >= 23)           \
+#if defined(HOST_ANDROID) && __ANDROID_API__ < 23               \
     && ((defined(MIPS) && (CPP_WORDSZ == 32)) || defined(ARM32) \
         || defined(I386) /* but not x32 */)
 /*
@@ -2822,9 +2877,10 @@ EXTERN_C_BEGIN
 #  define SUNOS5SIGS
 #endif
 
-#if (defined(FREEBSD)                                     \
-     && (defined(__DragonFly__) || defined(__GLIBC__)     \
-         || __FreeBSD_kernel__ >= 4 || __FreeBSD__ >= 4)) \
+#if (defined(FREEBSD)                                                \
+     && (defined(__DragonFly__) || defined(__GLIBC__)                \
+         || (defined(__FreeBSD_kernel__) && __FreeBSD_kernel__ >= 4) \
+         || (defined(__FreeBSD__) && __FreeBSD__ >= 4)))             \
     || defined(HPUX)
 #  define SUNOS5SIGS
 #endif
@@ -2856,6 +2912,7 @@ EXTERN_C_BEGIN
 
 #if defined(CPPCHECK) && !defined(THREADS)
 #  undef PARALLEL_MARK
+#  undef THREAD_LOCAL_ALLOC
 #endif
 
 #ifndef PARALLEL_MARK
@@ -2869,10 +2926,9 @@ EXTERN_C_BEGIN
 #  define GC_PTHREADS_PARAMARK
 #endif
 
-#if !defined(NO_MARKER_SPECIAL_SIGMASK)                                 \
-    && (defined(NACL) || defined(GC_WIN32_PTHREADS)                     \
-        || (defined(GC_PTHREADS_PARAMARK) && defined(GC_WIN32_THREADS)) \
-        || defined(GC_NO_PTHREAD_SIGMASK))
+#if !defined(NO_MARKER_SPECIAL_SIGMASK) && !defined(CYGWIN)        \
+    && (defined(GC_PTHREADS_PARAMARK) && defined(GC_WIN32_THREADS) \
+        || (defined(GC_NO_PTHREAD_SIGMASK) && !defined(DARWIN)))
 /*
  * Either there is no `pthread_sigmask()`, or the GC marker thread cannot
  * steal and drop user signal calls.
@@ -2950,8 +3006,15 @@ EXTERN_C_BEGIN
 #  undef DYNAMIC_LOADING
 #endif
 
-#if defined(SMALL_CONFIG) && !defined(GC_DISABLE_INCREMENTAL)
-/* Presumably not worth the space it takes. */
+#if (defined(KEEP_BACK_PTRS) || defined(SMALL_CONFIG)) \
+    && !defined(GC_DISABLE_INCREMENTAL)
+/*
+ * If we are keeping back pointers, the collector itself dirties all pages
+ * on which objects have been marked, making the incremental collection
+ * pointless.
+ * For small heap sizes: the incremental collection presumably is not worth
+ * the space it takes.
+ */
 #  define GC_DISABLE_INCREMENTAL
 #endif
 
@@ -2992,6 +3055,7 @@ EXTERN_C_BEGIN
 #  undef MPROTECT_VDB
 #  undef PROC_VDB
 #  undef SOFT_VDB
+#  undef UFFDWP_VDB
 #endif
 
 #if defined(USE_PROC_FOR_LIBRARIES) && !defined(LINUX) \
@@ -3015,12 +3079,37 @@ EXTERN_C_BEGIN
 #  undef SOFT_VDB
 #endif
 
-#if defined(SOFT_VDB) && defined(LINUX_VER_STATIC_CHECK)
+#if defined(BASE_ATOMIC_OPS_EMULATED) || defined(PREFER_MMAP_PROT_NONE) \
+    || defined(REDIRECT_MALLOC) || !defined(THREADS)
+/*
+ * Note: `PREFER_MMAP_PROT_NONE` causes the collector to allocate heap via
+ * `mmap(PROT_NONE)`, meaning pages are not initially accessible; this is not
+ * compatible with `UFFDIO_REGISTER_MODE_WP`.
+ */
+/* TODO: `REDIRECT_MALLOC` requires `UNLOCK` in `create_detached_thread`. */
+/* TODO: Support single-threaded configuration (VDB needs `-lpthread`). */
+#  undef UFFDWP_VDB
+#endif
+
+#if defined(LINUX_VER_STATIC_CHECK) \
+    && (defined(SOFT_VDB) || defined(UFFDWP_VDB))
 EXTERN_C_END
 #  include <linux/version.h> /*< for `LINUX_VERSION`, `LINUX_VERSION_CODE` */
 EXTERN_C_BEGIN
 #  if LINUX_VERSION_CODE < KERNEL_VERSION(3, 18, 0)
 /* Not reliable in Linux kernels prior to v3.18. */
+#    undef SOFT_VDB
+#  endif
+#  if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
+#    undef UFFDWP_VDB
+#  endif
+#endif
+
+#if defined(SOFT_VDB) && defined(UFFDWP_VDB)
+/* TODO: `SOFT_VDB` and `UFFDWP_VDB` are mutually exclusive for now. */
+#  ifdef CHECK_SOFT_VDB
+#    undef UFFDWP_VDB
+#  else
 #    undef SOFT_VDB
 #  endif
 #endif
@@ -3045,7 +3134,7 @@ EXTERN_C_BEGIN
 #if defined(MPROTECT_VDB) && defined(GC_PREFER_MPROTECT_VDB)
 /* Choose `MPROTECT_VDB` manually (if multiple strategies available). */
 #  undef PROC_VDB
-/* `GWW_VDB`, `SOFT_VDB` are handled in `os_dep.c` file. */
+/* `GWW_VDB`, `SOFT_VDB`, `UFFDWP_VDB` are handled in `os_dep.c` file. */
 #endif
 
 #ifdef PROC_VDB
@@ -3053,6 +3142,12 @@ EXTERN_C_BEGIN
 #  undef MPROTECT_VDB
 /* For a test purpose only. */
 #  undef SOFT_VDB
+#  undef UFFDWP_VDB
+#endif
+
+#ifdef DARWIN_PARSE_STACK
+/* FIXME: `SIGSEGV` occurs sometimes if task-based threads discovery. */
+#  undef MPROTECT_VDB
 #endif
 
 #if defined(MPROTECT_VDB) && !defined(MSWIN32) && !defined(MSWINCE)
@@ -3076,7 +3171,7 @@ EXTERN_C_BEGIN
 #endif
 
 #if !defined(DEFAULT_VDB) && !defined(GWW_VDB) && !defined(MPROTECT_VDB) \
-    && !defined(PROC_VDB) && !defined(SOFT_VDB)                          \
+    && !defined(PROC_VDB) && !defined(SOFT_VDB) && !defined(UFFDWP_VDB)  \
     && !defined(GC_DISABLE_INCREMENTAL)
 #  define DEFAULT_VDB
 #endif
@@ -3130,6 +3225,7 @@ EXTERN_C_BEGIN
      || defined(DARWIN) || defined(HAIKU) || defined(HURD)                 \
      || defined(OPENBSD) || defined(QNX) || defined(RTEMS)                 \
      || defined(SERENITY) || defined(HOST_ANDROID)                         \
+     || (defined(HEXAGON) && !defined(__GLIBC__))                          \
      || (defined(LINUX) && !defined(__gnu_linux__)))                       \
     && !defined(NO_GETCONTEXT)
 #  define NO_GETCONTEXT 1
@@ -3152,7 +3248,7 @@ EXTERN_C_BEGIN
 #    define PREFETCH(x) __builtin_prefetch((x), 0, 0)
 #  elif defined(_MSC_VER) && !defined(NO_PREFETCH)                      \
       && (defined(_M_IX86) || defined(_M_X64)) && !defined(_CHPE_ONLY_) \
-      && (_MSC_VER >= 1900 /* VS 2015+ */)
+      && _MSC_VER >= 1900 /*< VS 2015+ */
 EXTERN_C_END
 #    include <intrin.h>
 EXTERN_C_BEGIN
@@ -3213,7 +3309,7 @@ EXTERN_C_BEGIN
 #endif /* LINUX */
 
 #if defined(SEARCH_FOR_DATA_START)
-extern ptr_t GC_data_start;
+extern GC_VAR_ATTR ptr_t GC_data_start;
 #  define DATASTART GC_data_start
 #endif
 
@@ -3268,18 +3364,20 @@ extern ptr_t GC_data_start;
 #  elif defined(GC_WIN32_PTHREADS) && defined(CYGWIN)
 #    error Inconsistent configuration (GC_PTHREADS)
 #  endif
-#  if defined(PARALLEL_MARK) && !defined(THREADS)
-#    error Invalid config: PARALLEL_MARK requires GC_THREADS
-#  endif
-#  if defined(GWW_VDB) && !defined(USE_WINALLOC)
-#    error Invalid config: GWW_VDB requires USE_WINALLOC
-#  endif
 #  if (defined(GC_FINDLEAK_DELAY_FREE) && defined(SHORT_DBG_HDRS)) \
       || ((defined(FIND_LEAK) || defined(GC_FINDLEAK_DELAY_FREE))  \
           && defined(NO_FIND_LEAK))
 #    error Invalid config: FIND_LEAK and NO_FIND_LEAK are mutually exclusive
 #  endif
 #endif /* !CPPCHECK */
+
+#if defined(PARALLEL_MARK) && !defined(THREADS)
+#  error Invalid config: PARALLEL_MARK requires GC_THREADS
+#endif
+
+#if defined(GWW_VDB) && !defined(USE_WINALLOC)
+#  error Invalid config: GWW_VDB requires USE_WINALLOC
+#endif
 
 #if defined(NO_FIND_LEAK) && !defined(DONT_USE_ATEXIT)
 #  define DONT_USE_ATEXIT
@@ -3339,7 +3437,36 @@ extern ptr_t GC_data_start;
 #  define WRAP_MARK_SOME
 #endif
 
-#if !defined(MSWIN32) && !defined(MSWINCE) || defined(__GNUC__) \
+/*
+ * The asm implementation of Windows SEH (that could be enabled on demand by
+ * defining `USE_ASM_SEH` macro) in `GC_mark_some()` is supported only for
+ * GCC/Clang compiler targeting Windows/x86.  Note that the implementation
+ * relies on the standard function prologue and the frame pointer not being
+ * omitted, thus the collector (or `mark.c` file, at least) should be built
+ * with `-fno-omit-frame-pointer` option in this case, however there is
+ * no predefined macro to check whether the frame pointer is omitted or not.
+ */
+#if !(defined(WRAP_MARK_SOME) && defined(__GNUC__) && defined(I386) \
+      && (defined(MSWIN32) || defined(MSWINCE)))
+#  undef USE_ASM_SEH
+#endif
+
+/*
+ * Clang (as a compiler, i.e. not `clang-cl`) supports compiler-native Windows
+ * SEH (`__try`/`__except`/`__finally` keywords) when the MS extensions are
+ * enabled (by `-fms-extensions` compiler option).
+ * `__is_identifier(__try)` evaluates to zero in this case.
+ */
+#if defined(__clang__) && defined(MSWIN32) \
+    && (defined(X86_64) || defined(AARCH64))
+#  if defined(__is_identifier) && !__is_identifier(__try)
+#    define CLANG_SEH_SUPPORT
+#  endif
+#endif
+
+#if !defined(MSWIN32) && !defined(MSWINCE)         \
+    || (defined(__GNUC__) && !defined(USE_ASM_SEH) \
+        && !defined(CLANG_SEH_SUPPORT))            \
     || defined(NO_CRT)
 #  define NO_SEH_AVAILABLE
 #endif
@@ -3376,6 +3503,19 @@ extern ptr_t GC_data_start;
 #  endif
 #endif /* GC_WIN32_THREADS */
 
+#if (defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID)             \
+     && (defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID_AND_ARG) \
+         || defined(HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID))) \
+    || (defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID_AND_ARG)  \
+        && defined(HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID))
+#  if !defined(CPPCHECK)
+#    error Multiple HAVE_PTHREAD_SETNAME_NP_* defined
+#  endif
+#  undef HAVE_PTHREAD_SETNAME_NP_WITH_TID
+#  undef HAVE_PTHREAD_SETNAME_NP_WITH_TID_AND_ARG
+#  undef HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID
+#endif
+
 #if !defined(GC_PTHREADS) && !defined(GC_PTHREADS_PARAMARK)
 #  undef HAVE_PTHREAD_SETNAME_NP_WITH_TID
 #  undef HAVE_PTHREAD_SETNAME_NP_WITH_TID_AND_ARG
@@ -3402,19 +3542,79 @@ extern ptr_t GC_data_start;
 #  undef GC_ENABLE_SUSPEND_THREAD
 #endif
 
-#ifndef GC_NO_THREADS_DISCOVERY
-#  if defined(DARWIN) && defined(THREADS)
-/* Task-based thread registration requires stack-frame-walking code. */
-#    ifndef DARWIN_PARSE_STACK
-#      define GC_NO_THREADS_DISCOVERY
+#if defined(THREAD_LOCAL_ALLOC) && !defined(USE_PTHREAD_SPECIFIC)       \
+    && !defined(USE_WIN32_SPECIFIC) && !defined(USE_WIN32_COMPILER_TLS) \
+    && !defined(USE_COMPILER_TLS) && !defined(USE_CUSTOM_SPECIFIC)
+#  if defined(GC_WIN32_THREADS)
+#    if defined(CYGWIN) && GC_GNUC_PREREQ(4, 0)
+#      if defined(__clang__) && !GC_CLANG_PREREQ(8, 0)
+#        define USE_PTHREAD_SPECIFIC
+#      else
+#        define USE_COMPILER_TLS
+#      endif
+#    elif GC_GNUC_PREREQ(4, 9) || GC_CLANG_PREREQ(8, 0)
+#      define USE_COMPILER_TLS
+#    elif defined(__GNUC__) || defined(MSWINCE)
+#      define USE_WIN32_SPECIFIC
+#    else
+#      define USE_WIN32_COMPILER_TLS
+#    endif /* !GNU */
+
+#  elif defined(HOST_ANDROID)
+#    if defined(ARM32) \
+        && (GC_GNUC_PREREQ(4, 6) || GC_CLANG_PREREQ_FULL(3, 8, 256229))
+#      define USE_COMPILER_TLS
+#    elif !defined(__clang__) && !defined(ARM32)
+/* TODO: Support clang/arm64. */
+#      define USE_COMPILER_TLS
+#    else
+#      define USE_PTHREAD_SPECIFIC
 #    endif
-#  elif defined(GC_WIN32_THREADS)
+
+#  elif defined(LINUX) && GC_GNUC_PREREQ(3, 3) /* `&& !HOST_ANDROID` */
+#    if defined(ARM32) || defined(AVR32)
+/* TODO: Change to USE_COMPILER_TLS on Linux/arm. */
+#      define USE_PTHREAD_SPECIFIC
+#    elif defined(AARCH64) && defined(__clang__) && !GC_CLANG_PREREQ(8, 0)
+/* To avoid "R_AARCH64_ABS64 used with TLS symbol" linker warnings. */
+#      define USE_PTHREAD_SPECIFIC
+#    else
+#      define USE_COMPILER_TLS
+#    endif
+
+#  elif (defined(COSMO) || defined(FREEBSD)                                 \
+         || (defined(NETBSD) && __NetBSD_Version__ >= 600000000 /* 6.0 */)) \
+      && (GC_GNUC_PREREQ(4, 4) || GC_CLANG_PREREQ(3, 9))
+#    define USE_COMPILER_TLS
+
+#  elif defined(HPUX)
+#    ifdef __GNUC__
+/* Empirically, as of gcc-3.3, USE_COMPILER_TLS does not work. */
+#      define USE_PTHREAD_SPECIFIC
+#    else
+#      define USE_COMPILER_TLS
+#    endif
+
+#  elif defined(IRIX5) || defined(OPENBSD) || defined(SOLARIS) \
+      || defined(NINTENDO_SWITCH) || defined(NN_PLATFORM_CTR)
+/* Use our own. */
+#    define USE_CUSTOM_SPECIFIC
+
+#  else
+#    define USE_PTHREAD_SPECIFIC
+#  endif
+#endif
+
+#ifndef GC_NO_THREADS_DISCOVERY
+#  ifdef GC_WIN32_THREADS
 /*
  * `DllMain`-based thread registration is currently incompatible with
- * thread-local allocation, `pthreads` and WinCE.
+ * `pthreads` and WinCE.
  */
-#    if (!defined(GC_DLL) && !defined(GC_INSIDE_DLL)) || defined(GC_PTHREADS) \
-        || defined(MSWINCE) || defined(NO_CRT) || defined(THREAD_LOCAL_ALLOC)
+#    if !defined(GC_DLL) && !defined(GC_INSIDE_DLL) || defined(GC_PTHREADS) \
+        || defined(NO_CRT) || defined(MSWINCE)                              \
+        || (defined(THREAD_LOCAL_ALLOC) && !defined(USE_COMPILER_TLS)       \
+            && !defined(USE_WIN32_COMPILER_TLS))
 #      define GC_NO_THREADS_DISCOVERY
 #    endif
 #  else
@@ -3431,6 +3631,12 @@ extern ptr_t GC_data_start;
 #  define HAS_WIN32_THREADS_DISCOVERY
 #elif defined(CPPCHECK)
 #  undef HAS_WIN32_THREADS_DISCOVERY
+#endif
+
+#if defined(GC_GCJ_SUPPORT) && defined(THREAD_LOCAL_ALLOC) \
+    && (!defined(GC_GCJ_MARK_DESCR_OFFSET)                 \
+        || GC_GCJ_MARK_DESCR_OFFSET <= GC_SIZEOF_PTR)
+#  define THREAD_GCJ_FREELISTS
 #endif
 
 #if defined(PARALLEL_MARK) && !defined(DEFAULT_STACK_MAYBE_SMALL) \
@@ -3546,10 +3752,16 @@ extern ptr_t GC_data_start;
  * Workaround "failed to create new win32 semaphore" Cygwin fatal error
  * during semaphores fixup-after-fork.
  */
-#if defined(CYGWIN) && defined(THREADS) && defined(CAN_HANDLE_FORK) \
-    && !defined(CYGWIN_SEM_FIXUP_AFTER_FORK_BUG_FIXED)              \
+#if ((defined(CYGWIN) && defined(THREADS) && defined(CAN_HANDLE_FORK) \
+      && !defined(CYGWIN_SEM_FIXUP_AFTER_FORK_BUG_FIXED))             \
+     || defined(DARWIN))                                              \
     && !defined(EMULATE_PTHREAD_SEMAPHORE)
 #  define EMULATE_PTHREAD_SEMAPHORE
+#endif
+
+#if defined(EMULATE_PTHREAD_SEMAPHORE) && defined(PTHREAD_STOP_WORLD_IMPL)
+/* No implementation. */
+#  define DONT_TIMEDWAIT_ACK_SEM
 #endif
 
 #if defined(CAN_HANDLE_FORK) && !defined(CAN_CALL_ATFORK)      \
@@ -3589,6 +3801,19 @@ extern ptr_t GC_data_start;
 #  define MSGBOX_ON_ERROR
 #endif
 
+/*
+ * Use a persistent heap-wide header cache during marking.  Parallel marking
+ * uses private per-call caches instead: concurrent updates to a shared cache
+ * would require synchronization and could cause cache-line contention between
+ * markers; small configurations also use per-call caches to avoid the larger
+ * persistent array.
+ */
+#if !defined(PARALLEL_MARK) && !defined(SMALL_CONFIG) \
+    && !defined(DONT_USE_PERSISTENT_HDR_CACHE)        \
+    && !defined(USE_PERSISTENT_HDR_CACHE)
+#  define USE_PERSISTENT_HDR_CACHE
+#endif
+
 #ifndef STRTOULL
 #  if defined(_WIN64) && !defined(__GNUC__)
 #    define STRTOULL _strtoui64
@@ -3623,7 +3848,7 @@ extern ptr_t GC_data_start;
 #  endif
 #else
 #  ifdef __SANITIZE_ADDRESS__
-/* gcc v4.8+ */
+/* gcc v4.8+ or VS 2019 16.9+ */
 #    define ADDRESS_SANITIZER
 #  endif
 #  if defined(__SANITIZE_THREAD__) && defined(THREADS)
@@ -3705,7 +3930,7 @@ extern ptr_t GC_data_start;
 #endif
 
 #if defined(DBG_HDRS_ALL) && defined(REDIRECT_MALLOC) \
-    && !defined(REDIRECT_MALLOC_DEBUG) && !defined(CPPCHECK)
+    && !defined(REDIRECT_MALLOC_DEBUG)
 #  error Debug variant of malloc replacement should be used if DBG_HDRS_ALL
 #endif
 

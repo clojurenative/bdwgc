@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2000-2005 by Hewlett-Packard Company.  All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -16,7 +16,7 @@
 
 #if defined(THREAD_LOCAL_ALLOC)
 
-#  if !defined(THREADS) && !defined(CPPCHECK)
+#  ifndef THREADS
 #    error Invalid config - THREAD_LOCAL_ALLOC requires GC_THREADS
 #  endif
 
@@ -54,7 +54,7 @@ init_freelists(GC_tlfs p)
     for (kind = 0; kind < THREAD_FREELISTS_KINDS; ++kind) {
       p->_freelists[kind][j] = NUMERIC_TO_VPTR(1);
     }
-#  ifdef GC_GCJ_SUPPORT
+#  ifdef THREAD_GCJ_FREELISTS
     p->gcj_freelists[j] = NUMERIC_TO_VPTR(1);
 #  endif
   }
@@ -63,7 +63,7 @@ init_freelists(GC_tlfs p)
    * ensure that the explicit deallocation works.  However, an allocation
    * of a `gcj` object with the zero size is always an error.
    */
-#  ifdef GC_GCJ_SUPPORT
+#  ifdef THREAD_GCJ_FREELISTS
   p->gcj_freelists[0] = MAKE_CPTR(ERROR_FL);
 #  endif
 }
@@ -114,13 +114,33 @@ return_freelists(void **fl, void **gfl)
   }
   /* The 0 granule free list really contains 1 granule objects. */
   if (ADDR(fl[0]) >= HBLKSIZE
-#  ifdef GC_GCJ_SUPPORT
+#  ifdef THREAD_GCJ_FREELISTS
       && ADDR(fl[0]) != ERROR_FL
 #  endif
   ) {
     return_single_freelist(fl[0], &gfl[1]);
   }
 }
+
+#  ifdef HAS_WIN32_THREADS_DISCOVERY
+static void
+return_freelists_async(void **fl, void **gfl, GC_bool is_async)
+{
+  if (is_async) {
+    int i;
+
+    /* TODO: For now these objects will be collected during the next GC. */
+    for (i = 1; i < GC_TINY_FREELISTS; ++i) {
+      /* Clear `fl[i]`, in a way that is likely to trap if we access it. */
+      fl[i] = (ptr_t)NUMERIC_TO_VPTR(HBLKSIZE);
+    }
+  } else {
+    return_freelists(fl, gfl);
+  }
+}
+#  else
+#    define return_freelists_async(fl, gfl, a) return_freelists(fl, gfl)
+#  endif
 
 #  ifdef USE_PTHREAD_SPECIFIC
 /*
@@ -163,23 +183,33 @@ GC_init_thread_local(GC_tlfs p)
 }
 
 GC_INNER void
+#  ifdef HAS_WIN32_THREADS_DISCOVERY
+GC_destroy_thread_local_async(GC_tlfs p, GC_bool is_async)
+#  else
 GC_destroy_thread_local(GC_tlfs p)
+#  endif
 {
   int kind;
 
+#  ifdef HAS_WIN32_THREADS_DISCOVERY
+  GC_ASSERT(is_async || I_HOLD_LOCK());
+#  else
   GC_ASSERT(I_HOLD_LOCK());
   GC_ASSERT(GC_getspecific(GC_thread_key) == p);
-  /* We currently only do this from the thread itself. */
+  /* We do this from the thread itself. */
+#  endif
   GC_STATIC_ASSERT(THREAD_FREELISTS_KINDS <= MAXOBJKINDS);
   for (kind = 0; kind < THREAD_FREELISTS_KINDS; ++kind) {
     if (kind == (int)GC_n_kinds) {
       /* The kind is not created. */
       break;
     }
-    return_freelists(p->_freelists[kind], GC_obj_kinds[kind].ok_freelist);
+    return_freelists_async(p->_freelists[kind], GC_obj_kinds[kind].ok_freelist,
+                           is_async);
   }
-#  ifdef GC_GCJ_SUPPORT
-  return_freelists(p->gcj_freelists, (void **)GC_gcjobjfreelist);
+#  ifdef THREAD_GCJ_FREELISTS
+  return_freelists_async(p->gcj_freelists, (void **)GC_gcjobjfreelist,
+                         is_async);
 #  endif
 }
 
@@ -221,6 +251,7 @@ GC_malloc_kind(size_t lb, int kind)
     return GC_malloc_kind_global(lb, kind);
 
   GC_ASSERT(GC_is_initialized);
+  GC_ASSERT(!IS_INDIR_PER_OBJ_DESCR(GC_obj_kinds[kind].ok_descriptor));
   GC_ASSERT(GC_is_thread_tsd_valid(tsd));
   lg = ALLOC_REQUEST_GRANS(lb);
   GC_FAST_MALLOC_GRANS(
@@ -234,8 +265,7 @@ GC_malloc_kind(size_t lb, int kind)
   return result;
 }
 
-#  ifdef GC_GCJ_SUPPORT
-
+#  ifdef THREAD_GCJ_FREELISTS
 #    include "gc/gc_gcj.h"
 
 GC_API GC_ATTR_MALLOC void *GC_CALL
@@ -306,8 +336,7 @@ GC_gcj_malloc(size_t lb, const void *vtable_ptr)
       } while (0));
   return result;
 }
-
-#  endif /* GC_GCJ_SUPPORT */
+#  endif
 
 GC_INNER void
 GC_mark_thread_local_fls_for(GC_tlfs p)
@@ -327,7 +356,7 @@ GC_mark_thread_local_fls_for(GC_tlfs p)
       if (ADDR(q) > HBLKSIZE)
         GC_set_fl_marks(q);
     }
-#  ifdef GC_GCJ_SUPPORT
+#  ifdef THREAD_GCJ_FREELISTS
     if (LIKELY(j > 0)) {
       ptr_t q = GC_cptr_load((volatile ptr_t *)&p->gcj_freelists[j]);
 
@@ -349,7 +378,7 @@ GC_check_tls_for(GC_tlfs p)
     for (kind = 0; kind < THREAD_FREELISTS_KINDS; ++kind) {
       GC_check_fl_marks(&p->_freelists[kind][j]);
     }
-#    ifdef GC_GCJ_SUPPORT
+#    ifdef THREAD_GCJ_FREELISTS
     GC_check_fl_marks(&p->gcj_freelists[j]);
 #    endif
   }

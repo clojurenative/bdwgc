@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1995 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999 by Hewlett-Packard Company.  All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -18,7 +18,8 @@
 #include "private/gc_priv.h"
 
 #if (defined(MPROTECT_VDB) && !defined(MSWIN32) && !defined(MSWINCE)) \
-    || (defined(SOLARIS) && defined(THREADS)) || defined(OPENBSD)
+    || (defined(SOLARIS) && defined(THREADS)) || defined(OPENBSD)     \
+    || (defined(UFFDWP_VDB) && !defined(NO_MARKER_SPECIAL_SIGMASK))
 #  include <signal.h>
 #endif
 
@@ -50,7 +51,7 @@
 
 #if defined(LINUX) && defined(SPECIFIC_MAIN_STACKBOTTOM)        \
     || defined(ADD_HEAP_GUARD_PAGES) || defined(MMAP_SUPPORTED) \
-    || defined(NEED_PROC_MAPS)
+    || defined(NEED_PROC_MAPS) || defined(PROC_VDB) || defined(UFFDWP_VDB)
 #  include <errno.h>
 #endif
 
@@ -68,10 +69,11 @@ typedef long unsigned int caddr_t;
 #endif
 
 #ifdef NO_EXECUTE_PERMISSION
-STATIC GC_bool GC_pages_executable = FALSE;
+#  define PAGES_EXECUTABLE_INIT FALSE
 #else
-STATIC GC_bool GC_pages_executable = TRUE;
+#  define PAGES_EXECUTABLE_INIT TRUE
 #endif
+STATIC GC_VAR_ATTR GC_bool GC_pages_executable = PAGES_EXECUTABLE_INIT;
 
 /* Note: it is undefined later on `GC_pages_executable` real use. */
 #define IGNORE_PAGES_EXECUTABLE 1
@@ -80,7 +82,7 @@ STATIC GC_bool GC_pages_executable = TRUE;
  * A runtime flag indicating that `mprotect`-based VDB should be avoided.
  * Zero-initialized.
  */
-static GC_bool mprotect_vdb_disallowed = FALSE;
+static GC_VAR_ATTR GC_bool mprotect_vdb_disallowed = FALSE;
 
 GC_API void GC_CALL
 GC_set_mprotect_vdb_allowed(int value)
@@ -94,9 +96,10 @@ GC_get_mprotect_vdb_allowed(void)
   return (int)(!mprotect_vdb_disallowed);
 }
 
-#if ((defined(LINUX) && defined(SPECIFIC_MAIN_STACKBOTTOM)                  \
-      || defined(NEED_PROC_MAPS) || defined(PROC_VDB) || defined(SOFT_VDB)) \
-     && !defined(PROC_READ))                                                \
+#if ((defined(LINUX) && defined(SPECIFIC_MAIN_STACKBOTTOM)                 \
+      || defined(NEED_PROC_MAPS) || defined(PROC_VDB) || defined(SOFT_VDB) \
+      || defined(UFFDWP_VDB))                                              \
+     && !defined(PROC_READ))                                               \
     || defined(CPPCHECK)
 /* Note: should probably call the real `read()`, if later is wrapped. */
 #  define PROC_READ read
@@ -483,7 +486,7 @@ extern char **environ;
 EXTERN_C_END
 #  endif
 
-ptr_t GC_data_start = NULL;
+GC_VAR_ATTR ptr_t GC_data_start = NULL;
 
 GC_INNER void
 GC_init_linux_data_start(void)
@@ -589,8 +592,8 @@ __asan_default_options(void)
 #endif
 
 #ifdef OPENBSD
-static struct sigaction old_segv_act;
-STATIC JMP_BUF GC_jmp_buf_openbsd;
+static GC_VAR_ATTR struct sigaction old_segv_act;
+STATIC GC_VAR_ATTR JMP_BUF GC_jmp_buf_openbsd;
 
 STATIC void
 GC_fault_handler_openbsd(int sig)
@@ -599,7 +602,7 @@ GC_fault_handler_openbsd(int sig)
   LONGJMP(GC_jmp_buf_openbsd, 1);
 }
 
-static volatile int firstpass;
+static GC_VAR_ATTR volatile int firstpass = 0;
 
 /*
  * Return first addressable location that is greater than `p` or return
@@ -608,7 +611,7 @@ static volatile int firstpass;
 STATIC ptr_t
 GC_skip_hole_openbsd(ptr_t p, ptr_t bound)
 {
-  static volatile ptr_t result;
+  static GC_VAR_ATTR volatile ptr_t result;
   struct sigaction act;
   size_t pgsz;
 
@@ -728,13 +731,13 @@ struct o32_obj {
 
 #endif /* OS2 */
 
-GC_INNER size_t GC_page_size = 0;
+GC_INNER GC_VAR_ATTR size_t GC_page_size = 0;
 #ifdef REAL_PAGESIZE_NEEDED
-GC_INNER size_t GC_real_page_size = 0;
+GC_INNER GC_VAR_ATTR size_t GC_real_page_size = 0;
 #endif
 
 #ifdef SOFT_VDB
-STATIC unsigned GC_log_pagesize = 0;
+STATIC GC_VAR_ATTR unsigned GC_log_pagesize = 0;
 #endif
 
 #ifdef ANY_MSWIN
@@ -747,7 +750,7 @@ STATIC unsigned GC_log_pagesize = 0;
 GC_INNER GC_bool GC_dont_query_stack_min = FALSE;
 #  endif
 
-GC_INNER SYSTEM_INFO GC_sysinfo;
+GC_INNER GC_VAR_ATTR SYSTEM_INFO GC_sysinfo;
 
 #  ifndef CYGWIN
 #    define is_writable(prot)                               \
@@ -986,21 +989,22 @@ GC_get_stack_base(struct GC_stack_base *sb)
 #if defined(NEED_FIND_LIMIT)                                 \
     || (defined(UNIX_LIKE) && !defined(NO_DEBUGGING))        \
     || (defined(USE_PROC_FOR_LIBRARIES) && defined(THREADS)) \
-    || (defined(WRAP_MARK_SOME) && defined(NO_SEH_AVAILABLE))
+    || (defined(WRAP_MARK_SOME) && defined(NO_SEH_AVAILABLE) \
+        && !defined(MSWIN32))
 
 #  include <signal.h>
 
 #  ifdef USE_SEGV_SIGACT
 #    ifndef OPENBSD
-static struct sigaction old_segv_act;
+static GC_VAR_ATTR struct sigaction old_segv_act;
 #    endif
 #    ifdef USE_BUS_SIGACT
-static struct sigaction old_bus_act;
+static GC_VAR_ATTR struct sigaction old_bus_act;
 #    endif
 #  else
-static GC_fault_handler_t old_segv_hand;
+static GC_VAR_ATTR GC_fault_handler_t old_segv_hand;
 #    ifdef HAVE_SIGBUS
-static GC_fault_handler_t old_bus_hand;
+static GC_VAR_ATTR GC_fault_handler_t old_bus_hand;
 #    endif
 #  endif /* !USE_SEGV_SIGACT */
 
@@ -1043,23 +1047,70 @@ GC_set_and_save_fault_handler(GC_fault_handler_t h)
   old_bus_hand = signal(SIGBUS, h);
 #    endif
 #  endif /* !USE_SEGV_SIGACT */
-#  if defined(CPPCHECK) && defined(ADDRESS_SANITIZER)
-  GC_noop1((word)(GC_funcptr_uint)(&__asan_default_options));
-#  endif
 }
 #endif /* NEED_FIND_LIMIT || UNIX_LIKE || WRAP_MARK_SOME */
 
 #if defined(NEED_FIND_LIMIT)                                 \
     || (defined(USE_PROC_FOR_LIBRARIES) && defined(THREADS)) \
     || (defined(WRAP_MARK_SOME) && defined(NO_SEH_AVAILABLE))
-GC_INNER JMP_BUF GC_jmp_buf;
+GC_INNER GC_VAR_ATTR JMP_BUF GC_jmp_buf;
 
+#  if defined(MSWIN32) && defined(NO_SEH_AVAILABLE)
+static GC_VAR_ATTR PVOID fault_handler_veh;
+static GC_VAR_ATTR DWORD fault_handler_thread_id;
+
+/*
+ * The C-runtime emulation of `SIGSEGV` delivery does not work for threads
+ * started with `CreateThread()` directly (the runtime translates hardware
+ * exceptions to signals only for the thread which runs `main()`), thus
+ * making the fault handler installed via `signal()` useless for such threads.
+ * Use a first-chance vectored exception handler instead; it is invoked on
+ * the faulting thread regardless of how it was started.
+ */
+static LONG CALLBACK
+fault_handler_win32(PEXCEPTION_POINTERS ep)
+{
+  DWORD ec = ep->ExceptionRecord->ExceptionCode;
+
+  if (IS_WRAP_MARK_EXCEPTION(ec)
+      && GetCurrentThreadId() == fault_handler_thread_id)
+    LONGJMP(GC_jmp_buf, 1);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+GC_INNER void
+GC_setup_fault_handler_per_gc(void)
+{
+  GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(NULL == fault_handler_veh && 0 == fault_handler_thread_id);
+#    ifdef THREAD_LOCAL_ALLOC
+  GC_ASSERT(!GC_world_stopped);
+#    endif
+  fault_handler_veh
+      = AddVectoredExceptionHandler(1 /*< first */, fault_handler_win32);
+  if (NULL == fault_handler_veh)
+    ABORT("AddVectoredExceptionHandler failed");
+}
+
+GC_INNER void
+GC_reset_fault_handler_per_gc(void)
+{
+  GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(fault_handler_veh != NULL && 0 == fault_handler_thread_id);
+#    ifdef THREAD_LOCAL_ALLOC
+  GC_ASSERT(!GC_world_stopped);
+#    endif
+  (void)RemoveVectoredExceptionHandler(fault_handler_veh);
+  fault_handler_veh = NULL;
+}
+#  else
 STATIC void
 GC_fault_handler(int sig)
 {
   UNUSED_ARG(sig);
   LONGJMP(GC_jmp_buf, 1);
 }
+#  endif
 
 GC_INNER void
 GC_setup_temporary_fault_handler(void)
@@ -1069,13 +1120,22 @@ GC_setup_temporary_fault_handler(void)
    * at a time.
    */
   GC_ASSERT(I_HOLD_LOCK());
+#  if defined(MSWIN32) && defined(NO_SEH_AVAILABLE)
+  GC_ASSERT(fault_handler_veh != NULL && 0 == fault_handler_thread_id);
+  fault_handler_thread_id = GetCurrentThreadId();
+  GC_ASSERT(fault_handler_thread_id != 0);
+#  else
   GC_set_and_save_fault_handler(GC_fault_handler);
+#  endif
 }
 
 GC_INNER void
 GC_reset_fault_handler(void)
 {
-#  ifdef USE_SEGV_SIGACT
+#  if defined(MSWIN32) && defined(NO_SEH_AVAILABLE)
+  GC_ASSERT(fault_handler_thread_id != 0);
+  fault_handler_thread_id = 0;
+#  elif defined(USE_SEGV_SIGACT)
   (void)sigaction(SIGSEGV, &old_segv_act, NULL);
 #    ifdef USE_BUS_SIGACT
   (void)sigaction(SIGBUS, &old_bus_act, NULL);
@@ -1108,7 +1168,7 @@ GC_find_limit_with_bound(ptr_t p, GC_bool up, ptr_t bound)
    * across the `longjmp`.  Can safely be `static` since it is only called
    * with the allocator lock held.
    */
-  static volatile ptr_t result;
+  static GC_VAR_ATTR volatile ptr_t result;
 
   GC_ASSERT(up ? ADDR(bound) >= MIN_PAGE_SIZE
                : ADDR(bound) <= ~(word)MIN_PAGE_SIZE);
@@ -1294,7 +1354,7 @@ os_main_stackbottom(void)
   ptr_t *p_libc_stack_end = &__libc_stack_end;
 
 #      ifdef CPPCHECK
-  GC_noop1_ptr(&p_libc_stack_end);
+  GC_noop1(ADDR(&p_libc_stack_end)); /*< not `GC_noop1_ptr()` */
 #      endif
   if (p_libc_stack_end != NULL && __libc_stack_end != NULL) {
 #      ifdef IA64
@@ -1355,7 +1415,7 @@ os_main_stackbottom(void)
 
   addr = (word)STRTOULL((char *)stat_buf + buf_offset, NULL, 10);
   if (addr < 0x100000
-#    if ALIGNMENT > 1 /*< for CPPCHECK */
+#    if ALIGNMENT > 1 /*< for `CPPCHECK` */
       || addr % ALIGNMENT != 0
 #    endif
   )
@@ -1781,8 +1841,9 @@ GC_get_main_stack_base(void)
  * with SunOS dynamic loading), or `GC_mark_roots` needs to check for them.
  */
 
-#if defined(MPROTECT_VDB) \
-    && (defined(GWW_VDB) || (defined(SOFT_VDB) && !defined(CHECK_SOFT_VDB)))
+#if defined(MPROTECT_VDB)                       \
+    && (defined(GWW_VDB) || defined(UFFDWP_VDB) \
+        || (defined(SOFT_VDB) && !defined(CHECK_SOFT_VDB)))
 static GC_bool
 is_mprotect_vdb_preferred(void)
 {
@@ -1824,22 +1885,28 @@ is_mprotect_vdb_preferred(void)
 typedef UINT(WINAPI *GetWriteWatch_type)(DWORD, PVOID,
                                          GC_ULONG_PTR /* `SIZE_T` */, PVOID *,
                                          GC_ULONG_PTR *, PULONG);
-static FARPROC GetWriteWatch_func;
-static DWORD GetWriteWatch_alloc_flag;
-
-#    define GC_GWW_AVAILABLE() (GetWriteWatch_func != 0)
+static GC_VAR_ATTR FARPROC GetWriteWatch_func = 0;
+#    if defined(MPROTECT_VDB) && defined(THREADS)
+/*
+ * `GC_gww_dirty_init()` might be called multiple times on Windows, thus
+ * we set `GetWriteWatch_func` to 1 if it is detected that `GetWriteWatch()`
+ * is not usable.
+ */
+#      define IS_NON_MPROTECT_VDB() ((GC_ULONG_PTR)GetWriteWatch_func > 1)
+#    else
+#      define IS_NON_MPROTECT_VDB() (GetWriteWatch_func != 0)
+#    endif
 
 static void
 detect_GetWriteWatch(void)
 {
-  static GC_bool done;
   HMODULE hK32;
 
-  if (done)
-    return;
 #    ifdef MPROTECT_VDB
   if (is_mprotect_vdb_preferred()) {
-    done = TRUE;
+#      ifdef THREADS
+    GetWriteWatch_func = (FARPROC)1;
+#      endif
     /* This should work as if `GWW_VDB` macro is not defined. */
     return;
   }
@@ -1858,45 +1925,51 @@ detect_GetWriteWatch(void)
 #    else
   hK32 = GetModuleHandle(TEXT("kernel32.dll"));
 #    endif
-  if (hK32 != (HMODULE)0
-      && (GetWriteWatch_func = GetProcAddress(hK32, "GetWriteWatch")) != 0) {
-    void *page;
+  if (hK32 != (HMODULE)0) {
+    FARPROC pfn = GetProcAddress(hK32, "GetWriteWatch");
 
-    GC_ASSERT(GC_page_size != 0);
-    /*
-     * Also check whether `VirtualAlloc()` accepts `MEM_WRITE_WATCH`,
-     * as some versions of `kernel32.dll` library have one but not the other,
-     * making the feature completely broken.
-     */
-    page = VirtualAlloc(NULL, GC_page_size, MEM_WRITE_WATCH | MEM_RESERVE,
-                        PAGE_READWRITE);
-    if (page != NULL) {
-      PVOID pages[16];
-      GC_ULONG_PTR count = sizeof(pages) / sizeof(PVOID);
-      DWORD page_size;
+    if (pfn != 0) {
+      void *page;
+
+      GC_ASSERT(GC_page_size != 0);
+      GC_ASSERT(pfn != (FARPROC)1);
       /*
-       * Check that it actually works.  In spite of some documentation
-       * it actually seems to exist on Win2K.
-       * This test may be unnecessary, but...
+       * Also check whether `VirtualAlloc()` accepts `MEM_WRITE_WATCH`,
+       * as some versions of `kernel32.dll` library have one but not the
+       * other, making the feature completely broken.
        */
-      if ((*(GetWriteWatch_type)(GC_funcptr_uint)GetWriteWatch_func)(
-              WRITE_WATCH_FLAG_RESET, page, GC_page_size, pages, &count,
-              &page_size)
-          != 0) {
+      page = VirtualAlloc(NULL, GC_page_size, MEM_WRITE_WATCH | MEM_RESERVE,
+                          PAGE_READWRITE);
+      if (page != NULL) {
+        /*
+         * Check that `GetWriteWatch()` actually works.  In spite of some
+         * documentation it actually seems to exist on Windows 2000.
+         * This test may be unnecessary, but...
+         */
+        PVOID pages[16];
+        GC_ULONG_PTR count = sizeof(pages) / sizeof(PVOID);
+        DWORD page_size;
+        UINT res = (*(GetWriteWatch_type)(GC_funcptr_uint)pfn)(
+            WRITE_WATCH_FLAG_RESET, page, GC_page_size, pages, &count,
+            &page_size);
+
+        if (!VirtualFree(page, 0 /* `dwSize` */, MEM_RELEASE))
+          ABORT("VirtualFree failed (for GetWriteWatch)");
+        if (0 == res) {
+          GetWriteWatch_func = pfn;
+          return;
+        }
         /* `GetWriteWatch()` always fails. */
-        GetWriteWatch_func = 0;
-      } else {
-        GetWriteWatch_alloc_flag = MEM_WRITE_WATCH;
       }
-      VirtualFree(page, 0 /* `dwSize` */, MEM_RELEASE);
-    } else {
-      /* `GetWriteWatch` will be useless. */
-      GetWriteWatch_func = 0;
     }
   }
-  done = TRUE;
+#    if defined(MPROTECT_VDB) && defined(THREADS)
+  GetWriteWatch_func = (FARPROC)1;
+#    endif
 }
 
+#    define GetWriteWatch_alloc_flag \
+      (IS_NON_MPROTECT_VDB() ? MEM_WRITE_WATCH : 0)
 #  else
 #    define GetWriteWatch_alloc_flag 0
 #  endif /* !GWW_VDB */
@@ -1912,8 +1985,8 @@ detect_GetWriteWatch(void)
  * We register the main data segment here.
  */
 
-GC_INNER GC_bool GC_no_win32_dlls = FALSE;
-GC_INNER GC_bool GC_wnt = FALSE;
+GC_INNER GC_VAR_ATTR GC_bool GC_no_win32_dlls = FALSE;
+GC_INNER GC_VAR_ATTR GC_bool GC_wnt = FALSE;
 
 GC_INNER void
 GC_init_win32(void)
@@ -2019,7 +2092,7 @@ GC_register_root_section(ptr_t static_root)
 
 /* Note: initialized to approximate largest root size. */
 #    define GC_INITIAL_MAX_ROOT_SIZE 100000
-STATIC size_t GC_max_root_size = GC_INITIAL_MAX_ROOT_SIZE;
+STATIC GC_VAR_ATTR size_t GC_max_root_size = GC_INITIAL_MAX_ROOT_SIZE;
 
 /*
  * Is `p` the base of one of the `malloc` heap sections we already
@@ -2439,7 +2512,7 @@ GC_register_data_segments(void)
 #        define OPT_MAP_ANON MAP_ANON
 #      endif
 #    else
-static int zero_fd = -1;
+static GC_VAR_ATTR int zero_fd = -1;
 #      define OPT_MAP_ANON 0
 #    endif
 
@@ -2454,10 +2527,8 @@ STATIC void *
 GC_unix_mmap_get_mem(size_t bytes)
 {
   void *result;
-  static word last_addr = HEAP_START;
-
 #      ifndef USE_MMAP_ANON
-  static GC_bool initialized = FALSE;
+  static GC_VAR_ATTR GC_bool initialized;
 
   if (UNLIKELY(!initialized)) {
 #        ifdef SYMBIAN
@@ -2481,19 +2552,16 @@ GC_unix_mmap_get_mem(size_t bytes)
   GC_ASSERT(GC_page_size != 0);
   if (bytes & (GC_page_size - 1))
     ABORT("Bad GET_MEM arg");
-  /*
-   * Note: it is essential for CHERI to have only address part in
-   * `last_addr` without metadata (thus the variable is of `word` type
-   * intentionally), otherwise `mmap()` fails setting `errno` to `EPROT`.
-   */
+  if (UNLIKELY(0 == GC_unix_mmap_last_addr))
+    GC_unix_mmap_last_addr = HEAP_START;
   result
-      = mmap(MAKE_CPTR(last_addr), bytes,
+      = mmap(MAKE_CPTR(GC_unix_mmap_last_addr), bytes,
              (PROT_READ | PROT_WRITE) | (GC_pages_executable ? PROT_EXEC : 0),
              GC_MMAP_FLAGS | OPT_MAP_ANON, zero_fd, 0 /* `offset` */);
 #      undef IGNORE_PAGES_EXECUTABLE
 
   if (UNLIKELY(MAP_FAILED == result)) {
-    if (HEAP_START == last_addr && GC_pages_executable
+    if (HEAP_START == GC_unix_mmap_last_addr && GC_pages_executable
         && (EACCES == errno || EPERM == errno))
       ABORT("Cannot allocate executable pages");
     return NULL;
@@ -2515,8 +2583,8 @@ GC_unix_mmap_get_mem(size_t bytes)
 #      endif
   if ((ADDR(result) % HBLKSIZE) != 0)
     ABORT("Memory returned by mmap is not aligned to HBLKSIZE");
-  last_addr = ADDR(result) + bytes;
-  GC_ASSERT((last_addr & (GC_page_size - 1)) == 0);
+  GC_unix_mmap_last_addr = ADDR(result) + bytes;
+  GC_ASSERT((GC_unix_mmap_last_addr & (GC_page_size - 1)) == 0);
   return result;
 }
 #    endif /* !MSWIN_XBOX1 */
@@ -2588,7 +2656,7 @@ GC_unix_get_mem(size_t bytes)
 {
 #    if defined(MMAP_SUPPORTED)
   /* By default, we try both `sbrk` and `mmap`, in that order. */
-  static GC_bool sbrk_failed = FALSE;
+  static GC_VAR_ATTR GC_bool sbrk_failed;
   void *result = NULL;
 
   if (GC_pages_executable) {
@@ -2763,7 +2831,7 @@ GC_get_mem(size_t bytes)
      * the collector initialization).
      */
 #      ifdef GWW_VDB
-#        define VIRTUAL_ALLOC_PAD (GC_GWW_AVAILABLE() ? 0 : 1)
+#        define VIRTUAL_ALLOC_PAD (IS_NON_MPROTECT_VDB() ? 0 : 1)
 #      else
 #        define VIRTUAL_ALLOC_PAD 1
 #      endif
@@ -2827,14 +2895,15 @@ GC_win32_free_heap(void)
 #    endif
   /* Avoiding `VirtualAlloc` leak. */
   while (GC_n_heap_bases > 0) {
-    VirtualFree(GC_heap_bases[--GC_n_heap_bases], 0, MEM_RELEASE);
+    (void)VirtualFree(GC_heap_bases[--GC_n_heap_bases], 0, MEM_RELEASE);
     GC_heap_bases[GC_n_heap_bases] = NULL;
   }
 #  endif
 }
 #endif
 
-#if (defined(USE_MUNMAP) || defined(MPROTECT_VDB)) && !defined(USE_WINALLOC)
+#if (defined(USE_MUNMAP) || defined(MPROTECT_VDB)) && !defined(USE_WINALLOC) \
+    || defined(UFFDWP_VDB)
 #  define ABORT_ON_REMAP_FAIL(C_msg_prefix, start_addr, len)             \
     ABORT_ARG3(C_msg_prefix " failed", " at %p (length %lu), errno= %d", \
                (void *)(start_addr), (unsigned long)(len), errno)
@@ -3131,7 +3200,8 @@ GC_default_push_other_roots(void)
 
 #endif /* THREADS */
 
-GC_push_other_roots_proc GC_push_other_roots = GC_default_push_other_roots;
+GC_VAR_ATTR GC_push_other_roots_proc GC_push_other_roots
+    = GC_default_push_other_roots;
 
 GC_API void GC_CALL
 GC_set_push_other_roots(GC_push_other_roots_proc fn)
@@ -3145,7 +3215,8 @@ GC_get_push_other_roots(void)
   return GC_push_other_roots;
 }
 
-#if defined(SOFT_VDB) && !defined(NO_LINUX_VER_RUNTIME_CHECK) \
+#if ((defined(SOFT_VDB) || defined(UFFDWP_VDB)) \
+     && !defined(NO_LINUX_VER_RUNTIME_CHECK))   \
     || (defined(GLIBC_2_19_TSX_BUG) && defined(GC_PTHREADS_PARAMARK))
 GC_INNER int
 GC_parse_version(int *pminor, const char *pverstr)
@@ -3172,8 +3243,36 @@ GC_parse_version(int *pminor, const char *pverstr)
 }
 #endif
 
+#if !defined(NO_LINUX_VER_RUNTIME_CHECK) \
+    && (defined(SOFT_VDB) || defined(UFFDWP_VDB))
+#  include <string.h> /*< for `strcmp()` */
+#  include <sys/utsname.h>
+
+/* Ensure the linux (kernel) major/minor version is as given or higher. */
+static GC_bool
+ensure_min_linux_ver(int major, int minor)
+{
+  struct utsname info;
+  int actual_major;
+  int actual_minor = -1;
+
+  if (uname(&info) == -1) {
+    /* `uname()` has failed, should not happen actually. */
+    return FALSE;
+  }
+  if (strcmp(info.sysname, "Linux")) {
+    WARN("Cannot ensure Linux version as running on other OS: %s\n",
+         info.sysname);
+    return FALSE;
+  }
+  actual_major = GC_parse_version(&actual_minor, info.release);
+  return actual_major > major
+         || (actual_major == major && actual_minor >= minor);
+}
+#endif
+
 /*
- * Routines for accessing dirty bits on virtual pages.  There are 6 ways to
+ * Routines for accessing dirty bits on virtual pages.  There are 7 ways to
  * maintain this information, as of now:
  *
  *   - `DEFAULT_VDB`: A simple dummy implementation that treats every page
@@ -3198,6 +3297,14 @@ GC_parse_version(int *pminor, const char *pverstr)
  *     to be entirely satisfactory.  Requires reading dirty bits for entire
  *     address space.  Implementations tend to assume that the client is
  *     a (slow) debugger.
+ *
+ *   - `UFFDWP_VDB`: Use Linux `userfaultfd` (UFFD) subsystem to detect page
+ *     writes without the overhead of signal handling (unlike `MPROTECT_VDB`).
+ *     This provides a more efficient, less client-visible, modern approach
+ *     to tracking dirty pages for the incremental garbage collection.
+ *     Pages are marked as write-protected and `userfaultfd` events are used
+ *     to detect writes.  Requires Linux 5.7+.  `MPROTECT_VDB` may be defined
+ *     as a fallback strategy.
  *
  *   - `SOFT_VDB`: Use the `/proc` facility for reading soft-dirty PTEs
  *     (page table entries).  Works on Linux 3.18+ if the kernel is
@@ -3236,18 +3343,65 @@ GC_or_pages(page_hash_table pht1, const word *pht2)
 }
 #endif /* CHECKSUMS && GWW_VDB || PROC_VDB */
 
+#if defined(MPROTECT_VDB) && defined(DARWIN) || defined(UFFDWP_VDB)
+static GC_bool
+create_detached_thread(void *(*start_routine)(void *), void *arg)
+{
+  int res;
+  pthread_t thread;
+  pthread_attr_t attr;
+#  ifndef NO_MARKER_SPECIAL_SIGMASK
+  sigset_t set, oldset;
+#  endif
+
+  if (pthread_attr_init(&attr) != 0)
+    ABORT("pthread_attr_init failed");
+  if (pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) != 0)
+    ABORT("pthread_attr_setdetachedstate failed");
+#  ifndef NO_MARKER_SPECIAL_SIGMASK
+  /* Do not steal user-defined signals by the collector thread. */
+  if (sigfillset(&set) != 0)
+    ABORT("sigfillset failed");
+  if (UNLIKELY(GC_real_pthread_sigmask(SIG_BLOCK, &set, &oldset) != 0)) {
+    WARN("pthread_sigmask set failed (for incremental mode)\n", 0);
+    (void)pthread_attr_destroy(&attr);
+    return FALSE;
+  }
+#  endif
+  /* This will call the real `pthreads` routine, not our wrapper. */
+  res = GC_real_pthread_create(&thread, &attr, start_routine, arg);
+#  ifndef NO_MARKER_SPECIAL_SIGMASK
+  /* Restore previous signal mask. */
+  if (UNLIKELY(GC_real_pthread_sigmask(SIG_SETMASK, &oldset, NULL) != 0))
+    WARN("pthread_sigmask restore failed\n", 0);
+#  endif
+  (void)pthread_attr_destroy(&attr);
+  return 0 == res;
+}
+#endif
+
 #ifdef GWW_VDB
 
 #  ifndef MPROTECT_VDB
 #    define GC_gww_dirty_init GC_dirty_init
 #  endif
 
-GC_INNER GC_bool
+#  if !defined(MPROTECT_VDB) || defined(THREADS)
+GC_INNER
+#  else
+STATIC
+#  endif
+GC_bool
 GC_gww_dirty_init(void)
 {
   /* No assumption about the allocator lock. */
-  detect_GetWriteWatch();
-  return GC_GWW_AVAILABLE();
+#  if defined(MPROTECT_VDB) && defined(THREADS)
+  if (UNLIKELY(0 == GetWriteWatch_func))
+#  endif
+  {
+    detect_GetWriteWatch();
+  }
+  return IS_NON_MPROTECT_VDB();
 }
 
 GC_INLINE void
@@ -3271,7 +3425,7 @@ GC_gww_read_dirty(GC_bool output_unneeded)
        * `GetWriteWatch()` is documented as returning nonzero when
        * it fails, but the documentation does not explicitly say why
        * it would fail or what its behavior will be if it fails.
-       * It does appear to fail, at least on recent Win2K instances,
+       * It does appear to fail, at least on recent Windows 2000 instances,
        * if the underlying memory was not allocated with the appropriate
        * flag.  This is common if `GC_enable_incremental` is called
        * shortly after the collector initialization.  To avoid modifying
@@ -3287,7 +3441,7 @@ GC_gww_read_dirty(GC_bool output_unneeded)
               WRITE_WATCH_FLAG_RESET, GC_heap_sects[i].hs_start,
               GC_heap_sects[i].hs_bytes, pages, &count, &page_size)
           != 0) {
-        static int warn_count = 0;
+        static GC_VAR_ATTR int warn_count;
         struct hblk *start = (struct hblk *)GC_heap_sects[i].hs_start;
         size_t nblocks = divHBLKSZ(GC_heap_sects[i].hs_bytes);
 
@@ -3336,11 +3490,16 @@ GC_gww_read_dirty(GC_bool output_unneeded)
 }
 
 #elif defined(SOFT_VDB)
-static int clear_refs_fd = -1;
-#  define GC_GWW_AVAILABLE() (clear_refs_fd != -1)
+static GC_VAR_ATTR int clear_refs_fd = -1;
+#  define IS_NON_MPROTECT_VDB() (clear_refs_fd != -1)
+
+#elif defined(UFFDWP_VDB)
+static GC_VAR_ATTR int uffdwp_fd = -1;
+#  define IS_NON_MPROTECT_VDB() (uffdwp_fd != -1)
+
 #else
-#  define GC_GWW_AVAILABLE() FALSE
-#endif /* !GWW_VDB && !SOFT_VDB */
+#  define IS_NON_MPROTECT_VDB() FALSE
+#endif
 
 #ifdef DEFAULT_VDB
 /*
@@ -3357,7 +3516,7 @@ GC_dirty_init(void)
 }
 #endif /* DEFAULT_VDB */
 
-#if !defined(NO_MANUAL_VDB) || defined(MPROTECT_VDB)
+#if !defined(NO_MANUAL_VDB) || defined(MPROTECT_VDB) || defined(UFFDWP_VDB)
 #  if !defined(THREADS) || defined(HAVE_LOCKFREE_AO_OR)
 #    ifdef MPROTECT_VDB
 #      define async_set_pht_entry_from_index(db, index) \
@@ -3382,7 +3541,7 @@ async_set_pht_entry_from_index(volatile page_hash_table db, size_t index)
 #  elif !defined(CPPCHECK)
 #    error No test_and_set operation: Introduces a race.
 #  endif
-#endif /* !NO_MANUAL_VDB || MPROTECT_VDB */
+#endif
 
 #ifdef MPROTECT_VDB
 /*
@@ -3406,14 +3565,14 @@ async_set_pht_entry_from_index(volatile page_hash_table db, size_t index)
  * seems to decrease the likelihood of some of the problems described below.
  */
 #    include <mach/vm_map.h>
-#    define PROTECT_INNER(addr, len, allow_write, C_msg_prefix)            \
+#    define MP_PROTECT_INNER(addr, len, allow_write)                       \
       if (vm_protect(GC_task_self, (vm_address_t)(addr), (vm_size_t)(len), \
                      FALSE,                                                \
                      VM_PROT_READ | ((allow_write) ? VM_PROT_WRITE : 0)    \
                          | (GC_pages_executable ? VM_PROT_EXECUTE : 0))    \
           == KERN_SUCCESS) {                                               \
       } else                                                               \
-        ABORT(C_msg_prefix "vm_protect() failed")
+        ABORT("vm_protect() failed")
 
 #  elif !defined(USE_WINALLOC)
 #    include <sys/mman.h>
@@ -3421,35 +3580,34 @@ async_set_pht_entry_from_index(volatile page_hash_table db, size_t index)
 #      include <sys/syscall.h>
 #    endif
 
-#    define PROTECT_INNER(addr, len, allow_write, C_msg_prefix)           \
-      if (mprotect((caddr_t)(addr), (size_t)(len),                        \
-                   PROT_READ | ((allow_write) ? PROT_WRITE : 0)           \
-                       | (GC_pages_executable ? PROT_EXEC : 0))           \
-          >= 0) {                                                         \
-      } else if (GC_pages_executable) {                                   \
-        ABORT_ON_REMAP_FAIL(C_msg_prefix "mprotect vdb executable pages", \
-                            addr, len);                                   \
-      } else                                                              \
-        ABORT_ON_REMAP_FAIL(C_msg_prefix "mprotect vdb", addr, len)
+#    define MP_PROTECT_INNER(addr, len, allow_write)                     \
+      if (mprotect((caddr_t)(addr), (size_t)(len),                       \
+                   PROT_READ | ((allow_write) ? PROT_WRITE : 0)          \
+                       | (GC_pages_executable ? PROT_EXEC : 0))          \
+          >= 0) {                                                        \
+      } else if (GC_pages_executable) {                                  \
+        ABORT_ON_REMAP_FAIL("mprotect vdb executable pages", addr, len); \
+      } else                                                             \
+        ABORT_ON_REMAP_FAIL("mprotect vdb", addr, len)
 #    undef IGNORE_PAGES_EXECUTABLE
 
 #  else /* USE_WINALLOC */
 static DWORD protect_junk;
-#    define PROTECT_INNER(addr, len, allow_write, C_msg_prefix)             \
-      if (VirtualProtect(addr, len,                                         \
-                         GC_pages_executable                                \
-                             ? ((allow_write) ? PAGE_EXECUTE_READWRITE      \
-                                              : PAGE_EXECUTE_READ)          \
-                         : (allow_write) ? PAGE_READWRITE                   \
-                                         : PAGE_READONLY,                   \
-                         &protect_junk)) {                                  \
-      } else                                                                \
-        ABORT_ARG1(C_msg_prefix "VirtualProtect failed", ": errcode= 0x%X", \
+#    define MP_PROTECT_INNER(addr, len, allow_write)                   \
+      if (VirtualProtect(addr, len,                                    \
+                         GC_pages_executable                           \
+                             ? ((allow_write) ? PAGE_EXECUTE_READWRITE \
+                                              : PAGE_EXECUTE_READ)     \
+                         : (allow_write) ? PAGE_READWRITE              \
+                                         : PAGE_READONLY,              \
+                         &protect_junk)) {                             \
+      } else                                                           \
+        ABORT_ARG1("VirtualProtect failed", ": errcode= 0x%X",         \
                    (unsigned)GetLastError())
 #  endif /* USE_WINALLOC */
 
-#  define PROTECT(addr, len) PROTECT_INNER(addr, len, FALSE, "")
-#  define UNPROTECT(addr, len) PROTECT_INNER(addr, len, TRUE, "un-")
+#  define PROTECT(addr, len) MP_PROTECT_INNER(addr, len, FALSE)
+#  define UNPROTECT(addr, len) MP_PROTECT_INNER(addr, len, TRUE)
 
 #  if defined(MSWIN32)
 typedef LPTOP_LEVEL_EXCEPTION_FILTER SIG_HNDLR_PTR;
@@ -3470,13 +3628,13 @@ typedef void (*PLAIN_HNDLR_PTR)(int);
 
 #  ifndef DARWIN
 /* Also old `MSWIN32` `ACCESS_VIOLATION` filter. */
-STATIC SIG_HNDLR_PTR GC_old_segv_handler = 0;
+STATIC GC_VAR_ATTR SIG_HNDLR_PTR GC_old_segv_handler = 0;
 #    ifdef USE_BUS_SIGACT
-STATIC SIG_HNDLR_PTR GC_old_bus_handler = 0;
-STATIC GC_bool GC_old_bus_handler_used_si = FALSE;
+STATIC GC_VAR_ATTR SIG_HNDLR_PTR GC_old_bus_handler = 0;
+STATIC GC_VAR_ATTR GC_bool GC_old_bus_handler_used_si = FALSE;
 #    endif
 #    if !defined(MSWIN32) && !defined(MSWINCE)
-STATIC GC_bool GC_old_segv_handler_used_si = FALSE;
+STATIC GC_VAR_ATTR GC_bool GC_old_segv_handler_used_si = FALSE;
 #    endif
 #  endif /* !DARWIN */
 
@@ -3519,7 +3677,7 @@ is_header_found_async(const void *p)
 #          define SEGV_ACCERR 2
 #        endif
 #        if defined(AARCH64) || defined(ARM32) || defined(MIPS) \
-            || (__FreeBSD__ >= 7 || defined(OPENBSD))
+            || (defined(__FreeBSD__) && __FreeBSD__ >= 7) || defined(OPENBSD)
 #          define CODE_OK (si->si_code == SEGV_ACCERR)
 #        elif defined(POWERPC)
 /* Pretend that we are AIM. */
@@ -3643,10 +3801,10 @@ GC_write_fault_handler(struct _EXCEPTION_POINTERS *exc_info)
 #    endif
       }
     }
-    UNPROTECT(h, GC_page_size);
+    MP_PROTECT_INNER(h, GC_page_size, TRUE); /*< unprotect */
     /*
      * We need to make sure that no collection occurs between the
-     * `UNPROTECT()` call and the setting of the dirty bit.
+     * unprotect action and the setting of the dirty bit.
      * Otherwise a write by a third thread might go unnoticed.
      * Reversing the order is just as bad, since we would end up
      * unprotecting a page in a collection cycle during which it is not
@@ -3689,6 +3847,8 @@ GC_set_write_fault_handler(void)
 
 #    ifdef SOFT_VDB
 static GC_bool soft_dirty_init(void);
+#    elif defined(UFFDWP_VDB)
+static GC_bool uffdwp_dirty_init(void);
 #    endif
 
 GC_INNER GC_bool
@@ -3727,6 +3887,11 @@ GC_dirty_init(void)
 #      elif defined(SOFT_VDB)
   if (soft_dirty_init()) {
     GC_COND_LOG_PRINTF("Using soft-dirty bit feature\n");
+    return TRUE;
+  }
+#      elif defined(UFFDWP_VDB)
+  if (uffdwp_dirty_init()) {
+    GC_COND_LOG_PRINTF("Using Linux userfaultfd subsystem\n");
     return TRUE;
   }
 #      endif
@@ -3803,92 +3968,9 @@ GC_dirty_init(void)
   }
 #      endif
 #    endif /* !MSWIN32 && !MSWINCE */
-#    if defined(CPPCHECK) && defined(ADDRESS_SANITIZER)
-  GC_noop1((word)(GC_funcptr_uint)(&__asan_default_options));
-#    endif
   return TRUE;
 }
 #  endif /* !DARWIN */
-
-STATIC void
-GC_protect_heap(void)
-{
-  size_t i;
-
-  GC_ASSERT(GC_page_size != 0);
-  for (i = 0; i < GC_n_heap_sects; i++) {
-    ptr_t start = GC_heap_sects[i].hs_start;
-    size_t len = GC_heap_sects[i].hs_bytes;
-    struct hblk *current;
-    struct hblk *current_start; /*< start of block to be protected */
-    ptr_t limit;
-
-    GC_ASSERT((ADDR(start) & (GC_page_size - 1)) == 0);
-    GC_ASSERT((len & (GC_page_size - 1)) == 0);
-#  ifndef DONT_PROTECT_PTRFREE
-    /*
-     * We avoid protecting pointer-free objects unless the page size
-     * differs from `HBLKSIZE`.
-     */
-    if (GC_page_size != HBLKSIZE) {
-      PROTECT(start, len);
-      continue;
-    }
-#  endif
-
-    current_start = (struct hblk *)start;
-    limit = start + len;
-    for (current = current_start;;) {
-      size_t nblocks = 0;
-      GC_bool is_ptrfree = TRUE;
-
-      if (ADDR_LT((ptr_t)current, limit)) {
-        const hdr *hhdr;
-
-        GET_HDR(current, hhdr);
-        if (IS_FORWARDING_ADDR_OR_NIL(hhdr)) {
-          /*
-           * This can happen only if we are at the beginning of a heap
-           * segment, and a block spans heap segments.  We will handle
-           * that block as part of the preceding segment.
-           */
-          GC_ASSERT(current_start == current);
-
-          current_start = ++current;
-          continue;
-        }
-        if (HBLK_IS_FREE(hhdr)) {
-          GC_ASSERT(modHBLKSZ(hhdr->hb_sz) == 0);
-          nblocks = divHBLKSZ(hhdr->hb_sz);
-        } else {
-          nblocks = OBJ_SZ_TO_BLOCKS(hhdr->hb_sz);
-          is_ptrfree = IS_PTRFREE(hhdr);
-        }
-      }
-      if (is_ptrfree) {
-        if (ADDR_LT((ptr_t)current_start, (ptr_t)current)) {
-#  ifdef DONT_PROTECT_PTRFREE
-          ptr_t cur_aligned = PTR_ALIGN_UP((ptr_t)current, GC_page_size);
-
-          current_start = HBLK_PAGE_ALIGNED(current_start);
-          /*
-           * Adjacent free blocks might be protected too because
-           * of the alignment by the page size.
-           */
-          PROTECT(current_start, cur_aligned - (ptr_t)current_start);
-#  else
-          PROTECT(current_start, (ptr_t)current - (ptr_t)current_start);
-#  endif
-        }
-        if (ADDR_GE((ptr_t)current, limit))
-          break;
-      }
-      current += nblocks;
-      if (is_ptrfree)
-        current_start = current;
-    }
-  }
-}
 
 #  if defined(CAN_HANDLE_FORK) && defined(DARWIN) && defined(THREADS) \
       || defined(COUNT_PROTECTED_REGIONS)
@@ -3901,8 +3983,23 @@ GC_unprotect_all_heap(void)
   GC_ASSERT(I_HOLD_LOCK());
   GC_ASSERT(GC_auto_incremental);
   for (i = 0; i < GC_n_heap_sects; i++) {
-    UNPROTECT(GC_heap_sects[i].hs_start, GC_heap_sects[i].hs_bytes);
+    MP_PROTECT_INNER(GC_heap_sects[i].hs_start, GC_heap_sects[i].hs_bytes,
+                     TRUE);
   }
+}
+#  endif
+
+#  if (defined(THREADS) && !defined(NEED_FIXUP_POINTER) \
+       && !defined(NO_ALL_INTERIOR_POINTERS))           \
+      || (defined(DONT_PROTECT_PTRFREE) && !defined(UFFDWP_VDB))
+GC_INNER GC_bool
+GC_is_mprotect_vdb(void)
+{
+#    if defined(GWW_VDB) || (defined(SOFT_VDB) && !defined(CHECK_SOFT_VDB))
+  if (IS_NON_MPROTECT_VDB())
+    return FALSE;
+#    endif
+  return GC_auto_incremental;
 }
 #  endif
 
@@ -3917,7 +4014,7 @@ GC_handle_protected_regions_limit(void)
    * incremental collection mode (based on `mprotect`) once the number
    * of pages in the heap reaches that limit.
    */
-  if (GC_auto_incremental && !GC_GWW_AVAILABLE()
+  if (GC_auto_incremental && !IS_NON_MPROTECT_VDB()
       && (GC_signed_word)(GC_heapsize / (word)GC_page_size)
              >= ((GC_signed_word)GC_UNMAPPED_REGIONS_SOFT_LIMIT
                  - GC_num_unmapped_regions)
@@ -3934,6 +4031,7 @@ GC_handle_protected_regions_limit(void)
 }
 #  endif /* COUNT_PROTECTED_REGIONS */
 
+#  define REGISTER_HEAP_LAZY() (void)0
 #endif /* MPROTECT_VDB */
 
 #ifdef PROC_VDB
@@ -3945,7 +4043,6 @@ GC_handle_protected_regions_limit(void)
  * system calls.
  */
 
-#  include <errno.h>
 #  include <sys/signal.h>
 #  include <sys/stat.h>
 #  include <sys/syscall.h>
@@ -3972,8 +4069,8 @@ struct prasmap {
 #  endif
 
 #  define INITIAL_BUF_SZ 8192
-STATIC size_t GC_proc_buf_size = INITIAL_BUF_SZ;
-STATIC int GC_proc_fd = -1;
+STATIC GC_VAR_ATTR size_t GC_proc_buf_size = INITIAL_BUF_SZ;
+STATIC GC_VAR_ATTR int GC_proc_fd = -1;
 
 static GC_bool
 proc_dirty_open_files(void)
@@ -4107,13 +4204,20 @@ GC_proc_read_dirty(GC_bool output_unneeded)
   for (i = 0; i < nmaps; i++) {
     struct prasmap *map = (struct prasmap *)bufp;
     ptr_t vaddr, limit;
-    unsigned long npages = 0;
+    unsigned long npages;
     unsigned pagesize;
 
+    /*
+     * Ensure `prasmap` layout physically fits within the remaining read
+     * limit.
+     */
+    if ((size_t)(bufp - GC_proc_buf) + sizeof(struct prasmap)
+        > (size_t)pagedata_len)
+      ABORT("Truncated /proc payload: prasmap goes out of bounds");
+
     bufp += sizeof(struct prasmap);
-    /* Ensure no buffer overrun. */
-    if (bufp - GC_proc_buf < pagedata_len)
-      npages = (unsigned long)map->pr_npage;
+    npages = (unsigned long)map->pr_npage;
+    /* Verify trailing modification page bit tracking array bounds match. */
     if (bufp - GC_proc_buf > pagedata_len - (ssize_t)npages)
       ABORT("Wrong pr_nmap or pr_npage read from /proc");
 
@@ -4176,8 +4280,7 @@ open_proc_fd(pid_t pid, const char *slash_filename, int mode)
   GC_snprintf_s_ld_s(buf, sizeof(buf), "/proc/", (long)pid, slash_filename);
   f = open(buf, mode);
   if (-1 == f) {
-    WARN("/proc/self%s open failed; cannot enable GC incremental mode\n",
-         slash_filename);
+    WARN("/proc/self%s open failed\n", slash_filename);
   } else if (fcntl(f, F_SETFD, FD_CLOEXEC) == -1) {
     WARN("Could not set FD_CLOEXEC for /proc\n", 0);
   }
@@ -4273,33 +4376,6 @@ detect_soft_dirty_supported(ptr_t vaddr)
   }
   return TRUE; /*< success */
 }
-
-#  ifndef NO_LINUX_VER_RUNTIME_CHECK
-#    include <string.h> /*< for strcmp() */
-#    include <sys/utsname.h>
-
-/* Ensure the linux (kernel) major/minor version is as given or higher. */
-static GC_bool
-ensure_min_linux_ver(int major, int minor)
-{
-  struct utsname info;
-  int actual_major;
-  int actual_minor = -1;
-
-  if (uname(&info) == -1) {
-    /* `uname()` has failed, should not happen actually. */
-    return FALSE;
-  }
-  if (strcmp(info.sysname, "Linux")) {
-    WARN("Cannot ensure Linux version as running on other OS: %s\n",
-         info.sysname);
-    return FALSE;
-  }
-  actual_major = GC_parse_version(&actual_minor, info.release);
-  return actual_major > major
-         || (actual_major == major && actual_minor >= minor);
-}
-#  endif
 
 #  ifdef MPROTECT_VDB
 static GC_bool
@@ -4463,7 +4539,7 @@ soft_set_grungy_pages(ptr_t start, ptr_t limit, ptr_t next_start_hint,
           size_t index = PHT_HASH(h);
 
           /*
-           * Filter out the blocks without pointers.  It might worth for
+           * Filter out the blocks without pointers.  It might be worth for
            * the case when the heap is large enough for the hash collisions
            * to occur frequently.  Thus, off by default.
            */
@@ -4566,13 +4642,392 @@ GC_soft_read_dirty(GC_bool output_unneeded)
 }
 #endif /* SOFT_VDB */
 
+#ifdef UFFDWP_VDB
+#  include <linux/userfaultfd.h>
+#  include <sys/ioctl.h>
+#  include <sys/syscall.h>
+
+/* Open the `userfaultfd` file descriptor. */
+static GC_bool
+uffdwp_dirty_open_files(void)
+{
+  struct uffdio_api api;
+
+  GC_ASSERT(-1 == uffdwp_fd);
+  /* Let the dedicated monitor thread sleep in `read()` while idle. */
+#  ifndef UFFDWP_NOT_USER_MODE_ONLY
+#    ifndef UFFD_USER_MODE_ONLY
+#      define UFFD_USER_MODE_ONLY 1 /*< might be missing in Bionic */
+#    endif
+  /*
+   * First try to request the mode which ignores the faults in the kernel.
+   * This is to get past SELinux checks (needed on Android, at least).
+   */
+  uffdwp_fd = syscall(SYS_userfaultfd, O_CLOEXEC | UFFD_USER_MODE_ONLY);
+  if (-1 == uffdwp_fd)
+#  endif
+  {
+    uffdwp_fd = syscall(SYS_userfaultfd, O_CLOEXEC);
+    if (-1 == uffdwp_fd) {
+      GC_COND_LOG_PRINTF("userfaultfd syscall is not supported by kernel\n");
+      return FALSE;
+    }
+  }
+  /* Enable the write-protect feature. */
+#  ifdef MEMORY_SANITIZER
+  /* Prevent MSan false positive (FP) about use of uninitialized value. */
+  BZERO(&api, sizeof(api));
+#  endif
+  api.api = UFFD_API;
+  api.features = UFFD_FEATURE_PAGEFAULT_FLAG_WP;
+  if (ioctl(uffdwp_fd, UFFDIO_API, &api) == -1
+      || (api.features & UFFD_FEATURE_PAGEFAULT_FLAG_WP) == 0) {
+    GC_COND_LOG_PRINTF(
+        "userfaultfd write-protect is not supported by kernel\n");
+    close(uffdwp_fd);
+    uffdwp_fd = -1;
+    return FALSE;
+  }
+  return TRUE; /*< success */
+}
+
+/* Protect or unprotect memory pages in `userfaultfd` subsystem. */
+static void
+uffdwp_write_protect(int fd, void *start, size_t len, GC_bool allow_write)
+{
+  struct uffdio_writeprotect wp;
+
+  GC_ASSERT(GC_page_size != 0);
+  wp.range.start = ADDR(start);
+  wp.range.len = len;
+  wp.mode = allow_write ? 0 : UFFDIO_WRITEPROTECT_MODE_WP;
+  if (ioctl(fd, UFFDIO_WRITEPROTECT, &wp) == -1) {
+    /* Older kernels reject ranges spanning more than one VMA. */
+    if (errno == ENOENT && len > GC_page_size) {
+      size_t mid_len = ((len >> 1) + GC_page_size - 1) & ~(GC_page_size - 1);
+
+      /* Retrying is safe even if part of the range was already processed. */
+      uffdwp_write_protect(fd, start, mid_len, allow_write);
+      uffdwp_write_protect(fd, (ptr_t)start + mid_len, len - mid_len,
+                           allow_write);
+      return;
+    }
+    ABORT_ON_REMAP_FAIL("UFFDIO_WRITEPROTECT", start, len);
+  }
+}
+
+#  ifndef UFFDWP_MSG_BATCH_SIZE
+#    define UFFDWP_MSG_BATCH_SIZE 8
+#  endif
+
+/* The monitor thread that processes `userfaultfd` write-protect events. */
+static void *
+uffdwp_monitor_thread(void *arg)
+{
+  /* Do not access `uffdwp_fd` directly. */
+  int fd = (int)(GC_uintptr_t)arg;
+
+  if (-1 == fd)
+    return NULL; /*< to prevent a compiler warning */
+#  ifdef HAVE_PTHREAD_SETNAME_NP_WITH_TID
+  GC_pthread_setname_np_checked("GC-uffdwp");
+#  endif
+
+  for (;;) {
+    struct uffd_msg msg_buf[UFFDWP_MSG_BATCH_SIZE];
+    ssize_t res;
+    size_t i, n;
+
+    /* Wait for and get write-protect fault events. */
+    res = PROC_READ(fd, msg_buf, sizeof(msg_buf));
+    if (-1 == res) {
+      if (errno == EINTR)
+        continue;
+      ABORT_ARG1("userfaultfd read failed", ": errno= %d", errno);
+    }
+    if ((size_t)res % sizeof(struct uffd_msg) != 0)
+      ABORT("userfaultfd incomplete message received");
+    n = (size_t)res / sizeof(struct uffd_msg);
+#  ifdef DEBUG_DIRTY_BITS
+    if (n > 1)
+      GC_log_printf("Read %u userfaultfd messages at once\n", (unsigned)n);
+#  endif
+    for (i = 0; i < n; i++) {
+      struct uffd_msg *p_msg = &msg_buf[i];
+      struct hblk *h;
+      size_t j;
+
+      if (p_msg->event != UFFD_EVENT_PAGEFAULT
+          || (p_msg->arg.pagefault.flags & UFFD_PAGEFAULT_FLAG_WP) == 0)
+        ABORT_ARG2("userfaultfd unexpected event", " %u, flags= 0x%lx",
+                   p_msg->event, (unsigned long)p_msg->arg.pagefault.flags);
+
+      h = HBLK_PAGE_ALIGNED((ptr_t)(GC_uintptr_t)p_msg->arg.pagefault.address);
+      /* TODO: Add assertion that the address belongs to our heap. */
+#  ifdef DEBUG_DIRTY_BITS
+      GC_log_printf("dirty page at: %p\n", (void *)h);
+#  endif
+      /* Mark all sub-blocks in the page as dirty. */
+      for (j = 0; j < divHBLKSZ(GC_page_size); j++) {
+        size_t index = PHT_HASH(h + j);
+
+        async_set_pht_entry_from_index(GC_dirty_pages, index);
+      }
+      /*
+       * Unprotect the page; this also automatically resolves the fault and
+       * wakes the blocked thread (thus, `UFFDIO_CONTINUE` is not needed).
+       */
+      uffdwp_write_protect(fd, h, GC_page_size, TRUE);
+    }
+  }
+}
+
+#  ifdef CAN_HANDLE_FORK
+GC_INNER void
+GC_dirty_prepare_fork(void)
+{
+  /*
+   * Mark all the registered heap pages as dirty and remove their
+   * write-protection to ensure the child process does not inherit the
+   * write-protected page table entries.  This is needed because a fault on
+   * such a page in the child could neither be resolved by the child itself
+   * (as the `userfaultfd` object operates on the memory of the parent
+   * process only) nor by the monitor thread of the parent (as the monitor
+   * could only unprotect the memory of the parent process, not of the
+   * child one).  Although the kernel is expected to clear the write-protect
+   * state (and unregister the memory ranges) in the child on `fork`, do
+   * not rely on that (this is not guaranteed for all kernel versions and
+   * page sizes).  All the pages are marked as dirty (conservatively)
+   * because the real dirtiness could not be tracked for the pages written
+   * by other threads of the parent process after the write-protection
+   * removal until the heap pages are protected again by the next
+   * `GC_read_dirty()` call.
+   */
+  size_t i;
+
+  GC_ASSERT(I_HOLD_LOCK());
+  if (-1 == uffdwp_fd) {
+    /* The GC incremental mode is off. */
+    return;
+  }
+  /* Mark the pages as dirty. */
+  for (i = 0; i < GC_uffdwp_registered_sects; i++) {
+    ptr_t p = GC_heap_sects[i].hs_start;
+    ptr_t limit = p + GC_heap_sects[i].hs_bytes;
+
+    do {
+      async_set_pht_entry_from_index(GC_dirty_pages, PHT_HASH(p));
+      p += HBLKSIZE;
+    } while (ADDR_LT(p, limit));
+  }
+  /*
+   * Now remove the write-protection status.  This also wakes up the
+   * fault-blocked threads (if any).
+   */
+  for (i = 0; i < GC_uffdwp_registered_sects; i++) {
+    uffdwp_write_protect(uffdwp_fd, GC_heap_sects[i].hs_start,
+                         GC_heap_sects[i].hs_bytes, TRUE);
+  }
+}
+
+GC_INNER void
+GC_dirty_update_child(void)
+{
+  GC_ASSERT(I_HOLD_LOCK());
+  if (-1 == uffdwp_fd) {
+    /* The GC incremental mode is off. */
+    return;
+  }
+  /*
+   * Close the file descriptor inherited from the parent.  The kernel
+   * unregisters all memory ranges itself (i.e. a manual memory unprotection
+   * is not needed).  Note: it is assumed that there are no unprocessed events
+   * for the current thread as otherwise a `SIGSEGV` would be thrown by the
+   * kernel when closing the file descriptor.
+   */
+  close(uffdwp_fd);
+  /* TODO: Re-enable incremental mode in child. */
+  GC_uffdwp_registered_sects = 0;
+  uffdwp_fd = -1;
+  GC_incremental = FALSE;
+}
+#  endif /* CAN_HANDLE_FORK */
+
+#  ifdef MPROTECT_VDB
+static GC_bool
+uffdwp_dirty_init(void)
+#  else
+GC_INNER GC_bool
+GC_dirty_init(void)
+#  endif
+{
+  GC_ASSERT(I_HOLD_LOCK());
+  GC_ASSERT(GC_page_size != 0);
+#  ifdef MPROTECT_VDB
+  if (is_mprotect_vdb_preferred())
+    return FALSE;
+#  endif
+#  ifndef NO_LINUX_VER_RUNTIME_CHECK
+  if (!ensure_min_linux_ver(5, 7)) {
+    GC_COND_LOG_PRINTF(
+        "Running on old kernel lacking userfaultfd proper support\n");
+    return FALSE;
+  }
+#  endif
+  if (!uffdwp_dirty_open_files())
+    return FALSE;
+  if (UNLIKELY(!create_detached_thread(
+          uffdwp_monitor_thread, NUMERIC_TO_VPTR((unsigned)uffdwp_fd)))) {
+    WARN("Failed to create userfaultfd monitor thread\n", 0);
+    close(uffdwp_fd);
+    return FALSE;
+  }
+  return TRUE; /*< success */
+}
+
+/* Lazily register new heap sections. */
+static void
+uffdwp_register_heap_lazy(void)
+{
+  size_t i;
+
+  for (i = GC_uffdwp_registered_sects; i < GC_n_heap_sects; i++) {
+    struct uffdio_register mem_reg;
+
+#  ifdef MEMORY_SANITIZER
+    BZERO(&mem_reg, sizeof(mem_reg));
+#  endif
+    mem_reg.range.start = ADDR(GC_heap_sects[i].hs_start);
+    mem_reg.range.len = GC_heap_sects[i].hs_bytes;
+    mem_reg.mode = UFFDIO_REGISTER_MODE_WP;
+    if (ioctl(uffdwp_fd, UFFDIO_REGISTER, &mem_reg) == -1)
+      ABORT_ARG2("UFFDIO_REGISTER failed", ": heap section %lu, errno= %d",
+                 (unsigned long)i, errno);
+  }
+  GC_uffdwp_registered_sects = GC_n_heap_sects;
+}
+
+#  ifdef MPROTECT_VDB
+#    define UF_MP_PROTECT_INNER(addr, len, allow_write)                      \
+      do {                                                                   \
+        if (IS_NON_MPROTECT_VDB()) {                                         \
+          uffdwp_write_protect(uffdwp_fd, addr, (size_t)(len), allow_write); \
+        } else {                                                             \
+          MP_PROTECT_INNER(addr, len, allow_write);                          \
+        }                                                                    \
+      } while (0)
+#    undef PROTECT
+#    undef UNPROTECT
+#    undef REGISTER_HEAP_LAZY
+#    define PROTECT(addr, len) UF_MP_PROTECT_INNER(addr, len, FALSE)
+#    define UNPROTECT(addr, len) UF_MP_PROTECT_INNER(addr, len, TRUE)
+#    define REGISTER_HEAP_LAZY()                                         \
+      (IS_NON_MPROTECT_VDB()                                             \
+               && UNLIKELY(GC_uffdwp_registered_sects < GC_n_heap_sects) \
+           ? uffdwp_register_heap_lazy()                                 \
+           : (void)0)
+#  else
+#    define REGISTER_HEAP_LAZY()                              \
+      (UNLIKELY(GC_uffdwp_registered_sects < GC_n_heap_sects) \
+           ? uffdwp_register_heap_lazy()                      \
+           : (void)0)
+#    define PROTECT(addr, len) \
+      uffdwp_write_protect(uffdwp_fd, addr, (size_t)(len), FALSE)
+#    define UNPROTECT(addr, len) \
+      uffdwp_write_protect(uffdwp_fd, addr, (size_t)(len), TRUE)
+#  endif
+
+#endif /* UFFDWP_VDB */
+
+#if defined(MPROTECT_VDB) || defined(UFFDWP_VDB)
+STATIC void
+GC_protect_heap(void)
+{
+  size_t i;
+
+  GC_ASSERT(GC_page_size != 0);
+  for (i = 0; i < GC_n_heap_sects; i++) {
+    ptr_t start = GC_heap_sects[i].hs_start;
+    size_t len = GC_heap_sects[i].hs_bytes;
+    struct hblk *current;
+    struct hblk *current_start; /*< start of block to be protected */
+    ptr_t limit;
+
+    GC_ASSERT((ADDR(start) & (GC_page_size - 1)) == 0);
+    GC_ASSERT((len & (GC_page_size - 1)) == 0);
+#  ifndef DONT_PROTECT_PTRFREE
+    /*
+     * We avoid protecting pointer-free objects unless the page size
+     * differs from `HBLKSIZE`.
+     */
+    if (GC_page_size != HBLKSIZE) {
+      PROTECT(start, len);
+      continue;
+    }
+#  endif
+
+    current_start = (struct hblk *)start;
+    limit = start + len;
+    for (current = current_start;;) {
+      size_t nblocks = 0;
+      GC_bool is_ptrfree = TRUE;
+
+      if (ADDR_LT((ptr_t)current, limit)) {
+        const hdr *hhdr;
+
+        GET_HDR(current, hhdr);
+        if (IS_FORWARDING_ADDR_OR_NIL(hhdr)) {
+          /*
+           * This can happen only if we are at the beginning of a heap
+           * segment, and a block spans heap segments.  We will handle
+           * that block as part of the preceding segment.
+           */
+          GC_ASSERT(current_start == current);
+
+          current_start = ++current;
+          continue;
+        }
+        if (HBLK_IS_FREE(hhdr)) {
+          GC_ASSERT(modHBLKSZ(hhdr->hb_sz) == 0);
+          nblocks = divHBLKSZ(hhdr->hb_sz);
+        } else {
+          nblocks = OBJ_SZ_TO_BLOCKS(hhdr->hb_sz);
+          is_ptrfree = IS_PTRFREE(hhdr);
+        }
+      }
+      if (is_ptrfree) {
+        if (ADDR_LT((ptr_t)current_start, (ptr_t)current)) {
+#  ifdef DONT_PROTECT_PTRFREE
+          ptr_t cur_aligned = PTR_ALIGN_UP((ptr_t)current, GC_page_size);
+
+          current_start = HBLK_PAGE_ALIGNED(current_start);
+          /*
+           * Adjacent free blocks might be protected too because
+           * of the alignment by the page size.
+           */
+          PROTECT(current_start, cur_aligned - (ptr_t)current_start);
+#  else
+          PROTECT(current_start, (ptr_t)current - (ptr_t)current_start);
+#  endif
+        }
+        if (ADDR_GE((ptr_t)current, limit))
+          break;
+      }
+      current += nblocks;
+      if (is_ptrfree)
+        current_start = current;
+    }
+  }
+}
+#endif
+
 #ifndef NO_MANUAL_VDB
 void
 GC_dirty_inner(const void *p)
 {
   size_t index = PHT_HASH(p);
 
-#  if defined(MPROTECT_VDB)
+#  if defined(MPROTECT_VDB) || defined(UFFDWP_VDB)
   /*
    * Do not update `GC_dirty_pages` if it should be followed by the
    * page unprotection.
@@ -4591,18 +5046,23 @@ GC_read_dirty(GC_bool output_unneeded)
 #  ifdef DEBUG_DIRTY_BITS
   GC_log_printf("read dirty begin\n");
 #  endif
+#  ifndef UFFDWP_VDB
   if (GC_manual_vdb
-#  if defined(MPROTECT_VDB)
-      || !GC_GWW_AVAILABLE()
+#    ifdef MPROTECT_VDB
+      || !IS_NON_MPROTECT_VDB()
+#    endif
+  )
 #  endif
-  ) {
+  {
     if (!output_unneeded)
       BCOPY(CAST_AWAY_VOLATILE_PVOID(GC_dirty_pages), GC_grungy_pages,
             sizeof(GC_dirty_pages));
     BZERO(CAST_AWAY_VOLATILE_PVOID(GC_dirty_pages), sizeof(GC_dirty_pages));
-#  ifdef MPROTECT_VDB
-    if (!GC_manual_vdb)
+#  if defined(MPROTECT_VDB) || defined(UFFDWP_VDB)
+    if (!GC_manual_vdb) {
+      REGISTER_HEAP_LAZY();
       GC_protect_heap();
+    }
 #  endif
     return;
   }
@@ -4628,7 +5088,7 @@ GC_is_vdb_for_static_roots(void)
     return FALSE;
 #    if defined(MPROTECT_VDB)
   /* Currently used only in conjunction with `SOFT_VDB`. */
-  return GC_GWW_AVAILABLE();
+  return IS_NON_MPROTECT_VDB();
 #    else
 #      ifndef LINT2
   GC_ASSERT(GC_incremental);
@@ -4666,7 +5126,7 @@ GC_page_was_ever_dirty(const struct hblk *h)
   size_t index;
 
 #      ifdef MPROTECT_VDB
-  if (!GC_GWW_AVAILABLE())
+  if (!IS_NON_MPROTECT_VDB())
     return TRUE;
 #      endif
 #      if defined(PROC_VDB)
@@ -4689,46 +5149,52 @@ GC_page_was_ever_dirty(const struct hblk *h)
 GC_INNER void
 GC_remove_protection(struct hblk *h, size_t nblocks, GC_bool is_ptrfree)
 {
-#  ifdef MPROTECT_VDB
-  struct hblk *current;
-  struct hblk *h_trunc; /*< truncated to page boundary */
-  ptr_t h_end;          /*< page boundary following the block end */
-#  endif
-
 #  ifndef PARALLEL_MARK
   GC_ASSERT(I_HOLD_LOCK());
 #  endif
-#  ifdef MPROTECT_VDB
+#  if defined(MPROTECT_VDB) || defined(UFFDWP_VDB)
   /*
-   * Note it is not allowed to call `GC_printf` (and the friends)
-   * in this function, see Win32 `GC_stop_world` for the details.
+   * Note it is not allowed to call `GC_printf` (and the friends) in this
+   * function on Windows, see relevant `GC_stop_world` for the details.
    */
 #    ifdef DONT_PROTECT_PTRFREE
   if (is_ptrfree)
     return;
 #    endif
-  if (!GC_auto_incremental || GC_GWW_AVAILABLE())
+  if (!GC_auto_incremental)
     return;
+#    if defined(GWW_VDB) || defined(SOFT_VDB)
+  if (IS_NON_MPROTECT_VDB())
+    return;
+#    endif
   GC_ASSERT(GC_page_size != 0);
-  h_trunc = HBLK_PAGE_ALIGNED(h);
-  h_end = PTR_ALIGN_UP((ptr_t)(h + nblocks), GC_page_size);
-  /*
-   * Note that we cannot examine `GC_dirty_pages` to check whether the
-   * page at `h_trunc` has already been marked dirty as there could be
-   * a hash collision.
-   */
-  for (current = h_trunc; ADDR_LT((ptr_t)current, h_end); ++current) {
-    size_t index = PHT_HASH(current);
+  REGISTER_HEAP_LAZY();
+
+  {
+    struct hblk *current;
+    /* Truncated to page boundary. */
+    struct hblk *h_trunc = HBLK_PAGE_ALIGNED(h);
+    /* Page boundary following the block end. */
+    ptr_t h_end = PTR_ALIGN_UP((ptr_t)(h + nblocks), GC_page_size);
+
+    /*
+     * Note that we cannot examine `GC_dirty_pages` to check whether the
+     * page at `h_trunc` has already been marked dirty as there could be
+     * a hash collision.
+     */
+    for (current = h_trunc; ADDR_LT((ptr_t)current, h_end); ++current) {
+      size_t index = PHT_HASH(current);
 
 #    ifndef DONT_PROTECT_PTRFREE
-    if (!is_ptrfree
-        || !ADDR_INSIDE((ptr_t)current, (ptr_t)h, (ptr_t)(h + nblocks)))
+      if (!is_ptrfree
+          || !ADDR_INSIDE((ptr_t)current, (ptr_t)h, (ptr_t)(h + nblocks)))
 #    endif
-    {
-      async_set_pht_entry_from_index(GC_dirty_pages, index);
+      {
+        async_set_pht_entry_from_index(GC_dirty_pages, index);
+      }
     }
+    UNPROTECT(h_trunc, h_end - (ptr_t)h_trunc);
   }
-  UNPROTECT(h_trunc, h_end - (ptr_t)h_trunc);
 #  else
   /* Ignore write hints.  They do not help us here. */
   UNUSED_ARG(h);
@@ -4991,6 +5457,9 @@ GC_mprotect_thread(void *arg)
   struct mp_reply_s reply;
   struct mp_msg_s msg;
 
+#  ifdef CPPCHECK
+  GC_noop1_ptr(arg);
+#  endif
   if (ADDR(arg) == GC_WORD_MAX)
     return NULL; /*< to prevent a compiler warning */
 #  if defined(CPPCHECK)
@@ -5001,7 +5470,7 @@ GC_mprotect_thread(void *arg)
 #  if defined(HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID)
   (void)pthread_setname_np("GC-mprotect");
 #  endif
-#  if defined(THREADS) && !defined(GC_NO_THREADS_DISCOVERY)
+#  if defined(THREADS) && defined(DARWIN_PARSE_STACK)
   GC_darwin_register_self_mach_handler();
 #  endif
 
@@ -5087,13 +5556,11 @@ GC_mprotect_thread(void *arg)
  * Updates to this are not atomic, but the `SIGBUS` signals seem pretty rare.
  * Even if this does not get updated property, it is not really a problem.
  */
-STATIC int GC_sigbus_count = 0;
+STATIC GC_VAR_ATTR int GC_sigbus_count = 0;
 
 STATIC void
-GC_darwin_sigbus(int num, siginfo_t *sip, void *context)
+GC_darwin_sigbus(int num)
 {
-  UNUSED_ARG(sip);
-  UNUSED_ARG(context);
   if (num != SIGBUS)
     ABORT("Got a non-sigbus signal in the sigbus handler");
 
@@ -5107,15 +5574,13 @@ GC_darwin_sigbus(int num, siginfo_t *sip, void *context)
   GC_sigbus_count++;
   WARN("Ignoring SIGBUS\n", 0);
 }
-#  endif /* BROKEN_EXCEPTION_HANDLING */
+#  endif
 
 GC_INNER GC_bool
 GC_dirty_init(void)
 {
   kern_return_t r;
   mach_port_t me;
-  pthread_t thread;
-  pthread_attr_t attr;
   exception_mask_t mask;
 
   GC_ASSERT(I_HOLD_LOCK());
@@ -5181,20 +5646,33 @@ GC_dirty_init(void)
   if (r != KERN_SUCCESS)
     ABORT("task_set_exception_ports failed");
 
-  if (pthread_attr_init(&attr) != 0)
-    ABORT("pthread_attr_init failed");
-  if (pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) != 0)
-    ABORT("pthread_attr_setdetachedstate failed");
-  /* This will call the real `pthreads` routine, not our wrapper. */
-  if (GC_inner_pthread_create(&thread, &attr, GC_mprotect_thread, NULL) != 0)
-    ABORT("pthread_create failed");
-  (void)pthread_attr_destroy(&attr);
+  if (UNLIKELY(!create_detached_thread(GC_mprotect_thread, NULL))) {
+    WARN("Cannot turn on GC incremental (failed to create thread)\n", 0);
+    /* Restore the old task exception ports. */
+    if (GC_old_exc_ports.count > 0) {
+      if (task_set_exception_ports(GC_task_self, GC_old_exc_ports.masks[0],
+                                   GC_old_exc_ports.ports[0],
+                                   GC_old_exc_ports.behaviors[0],
+                                   GC_old_exc_ports.flavors[0])
+          != KERN_SUCCESS)
+        ABORT("task_set_exception_ports failed (if pthread_create failed)");
+    }
+#  ifdef THREADS
+    mach_port_deallocate(GC_reply_port, me);
+#  endif
+    r = mach_port_mod_refs(me, GC_exception_port, MACH_PORT_RIGHT_SEND, -1);
+    if (r != KERN_SUCCESS)
+      ABORT("mach_port_mod_refs failed");
+    mach_port_deallocate(GC_exception_port, me);
+    GC_task_self = 0;
+    return FALSE;
+  }
 
   /* Setup the handler for ignoring the meaningless `SIGBUS` signals. */
 #  ifdef BROKEN_EXCEPTION_HANDLING
   {
     struct sigaction sa, oldsa;
-    sa.sa_handler = (SIG_HNDLR_PTR)GC_darwin_sigbus;
+    sa.sa_handler = GC_darwin_sigbus;
     sigemptyset(&sa.sa_mask);
     sa.sa_flags = SA_RESTART | SA_SIGINFO;
     /* `sa.sa_restorer` is deprecated and should not be initialized. */
@@ -5204,7 +5682,7 @@ GC_dirty_init(void)
       GC_VERBOSE_LOG_PRINTF("Replaced other SIGBUS handler\n");
     }
   }
-#  endif /* BROKEN_EXCEPTION_HANDLING */
+#  endif
   return TRUE;
 }
 
@@ -5421,8 +5899,8 @@ catch_exception_raise(mach_port_t exception_port, mach_port_t thread,
     }
   } else {
     /*
-     * Lie to the thread for now.  No sense `UNPROTECT`'ing the memory
-     * when we are just going to `PROTECT()` it again later.
+     * Lie to the thread for now.  No sense to `UNPROTECT` the memory
+     * when we are just going to `PROTECT` it again later.
      * The thread will just fault again once it resumes.
      * Could happen (but rarely) even if the state is `GC_MP_STOPPED`.
      */
@@ -5447,10 +5925,13 @@ GC_API int GC_CALL
 GC_incremental_protection_needs(void)
 {
   GC_ASSERT(GC_is_initialized);
-#ifdef MPROTECT_VDB
-#  if defined(GWW_VDB) || (defined(SOFT_VDB) && !defined(CHECK_SOFT_VDB))
+#ifndef MPROTECT_VDB
+  return GC_PROTECTS_NONE;
+#else
+#  if defined(GWW_VDB) || (defined(SOFT_VDB) && !defined(CHECK_SOFT_VDB)) \
+      || defined(UFFDWP_VDB)
   /* Only if the incremental mode is already switched on. */
-  if (GC_GWW_AVAILABLE())
+  if (IS_NON_MPROTECT_VDB())
     return GC_PROTECTS_NONE;
 #  endif
 #  ifndef DONT_PROTECT_PTRFREE
@@ -5458,8 +5939,6 @@ GC_incremental_protection_needs(void)
     return GC_PROTECTS_POINTER_HEAP | GC_PROTECTS_PTRFREE_HEAP;
 #  endif
   return GC_PROTECTS_POINTER_HEAP;
-#else
-  return GC_PROTECTS_NONE;
 #endif
 }
 
@@ -5474,12 +5953,16 @@ GC_get_actual_vdb(void)
 #  endif
 #  ifdef MPROTECT_VDB
 #    ifdef GWW_VDB
-    if (GC_GWW_AVAILABLE())
+    if (IS_NON_MPROTECT_VDB())
       return GC_VDB_GWW;
 #    endif
 #    ifdef SOFT_VDB
-    if (GC_GWW_AVAILABLE())
+    if (IS_NON_MPROTECT_VDB())
       return GC_VDB_SOFT;
+#    endif
+#    ifdef UFFDWP_VDB
+    if (IS_NON_MPROTECT_VDB())
+      return GC_VDB_UFFDWP;
 #    endif
     return GC_VDB_MPROTECT;
 #  elif defined(GWW_VDB)
@@ -5488,6 +5971,8 @@ GC_get_actual_vdb(void)
     return GC_VDB_SOFT;
 #  elif defined(PROC_VDB)
     return GC_VDB_PROC;
+#  elif defined(UFFDWP_VDB)
+    return GC_VDB_UFFDWP;
 #  else /* DEFAULT_VDB */
     return GC_VDB_DEFAULT;
 #  endif
@@ -5707,7 +6192,7 @@ GC_print_callers(struct callinfo info[NFRAMES])
 {
   int i, reentered;
 #  if defined(AO_HAVE_fetch_and_add1) && defined(AO_HAVE_fetch_and_sub1)
-  static volatile AO_t reentry_count = 0;
+  static GC_VAR_ATTR volatile AO_t reentry_count;
 
   /*
    * Note: alternatively, if available, we may use a thread-local storage,
@@ -5718,7 +6203,7 @@ GC_print_callers(struct callinfo info[NFRAMES])
   GC_ASSERT(I_DONT_HOLD_LOCK());
   reentered = (int)(GC_signed_word)AO_fetch_and_add1(&reentry_count);
 #  else
-  static int reentry_count = 0;
+  static GC_VAR_ATTR int reentry_count;
 
   /* Note: this could use a different lock. */
   LOCK();
@@ -5745,7 +6230,7 @@ GC_print_callers(struct callinfo info[NFRAMES])
       for (j = 0; j < NARGS; j++) {
         void *p = GC_REVEAL_NZ_POINTER(info[i].ci_arg[j]);
 
-#    if NARGS > 1 /*< for CPPCHECK */
+#    if NARGS > 1 /*< for `CPPCHECK` */
         if (j != 0)
           GC_err_printf(", ");
 #    endif
@@ -5782,19 +6267,18 @@ GC_print_callers(struct callinfo info[NFRAMES])
 #  ifdef CALLINFO_USE_ADDR2LINE
       /* Try for a line number. */
       do {
-        FILE *pipe;
 #    define EXE_SZ 100
-        static char exe_name[EXE_SZ];
-#    define CMD_SZ 200
-        char cmd_buf[CMD_SZ];
 #    define RESULT_SZ 200
-        static char result_buf[RESULT_SZ];
+        static GC_VAR_ATTR char exe_name[EXE_SZ];
+        static GC_VAR_ATTR char result_buf[RESULT_SZ];
+        static GC_VAR_ATTR GC_bool found_exe_name, will_fail;
+#    define CMD_SZ 200
+#    define PRELOAD_SZ 200
+        char cmd_buf[CMD_SZ];
+        char preload_buf[PRELOAD_SZ];
+        FILE *pipe;
         size_t result_len;
         const char *old_preload;
-#    define PRELOAD_SZ 200
-        char preload_buf[PRELOAD_SZ];
-        static GC_bool found_exe_name = FALSE;
-        static GC_bool will_fail = FALSE;
 
         /*
          * Try to get it via a hairy and expensive scheme.
@@ -5818,9 +6302,8 @@ GC_print_callers(struct callinfo info[NFRAMES])
          * There are faster ways to do this, but hopefully this is
          * not time critical.
          */
-        (void)snprintf(cmd_buf, sizeof(cmd_buf),
-                       "/usr/bin/addr2line -f -e %s 0x%lx", exe_name,
-                       (unsigned long)ADDR(info[i].ci_pc));
+        (void)snprintf(cmd_buf, sizeof(cmd_buf), "addr2line -f -e %s 0x%lx",
+                       exe_name, (unsigned long)ADDR(info[i].ci_pc));
         cmd_buf[sizeof(cmd_buf) - 1] = '\0';
         old_preload = GETENV("LD_PRELOAD");
         if (old_preload != NULL) {
@@ -5862,7 +6345,7 @@ GC_print_callers(struct callinfo info[NFRAMES])
           }
           if (strncmp(result_buf, "main",
                       nl != NULL
-                          ? (size_t)(ADDR(nl) /*< for CPPCHECK */
+                          ? (size_t)(ADDR(nl) /*< for `CPPCHECK` */
                                      - COVERT_DATAFLOW(ADDR(result_buf)))
                           : result_len)
               == 0) {

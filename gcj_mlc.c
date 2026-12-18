@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1999-2004 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -129,7 +129,7 @@ GC_init_gcj_malloc_mp(unsigned mp_index, GC_mark_proc mp, size_t descr_offset)
 #  undef ignore_gcj_info
 }
 
-#  ifdef THREAD_LOCAL_ALLOC
+#  ifdef THREAD_GCJ_FREELISTS
 GC_INNER
 #  else
 STATIC
@@ -145,6 +145,9 @@ GC_core_gcj_malloc(size_t lb, const void *vtable_ptr, unsigned flags)
   if (SMALL_OBJ(lb)
       && (op = GC_gcjobjfreelist[lg = GC_size_map[lb]], LIKELY(op != NULL))) {
     GC_gcjobjfreelist[lg] = (ptr_t)obj_link(op);
+#  if GC_GCJ_MARK_DESCR_OFFSET > GC_SIZEOF_PTR
+    GC_set_valid_ds_mark_obj(op);
+#  endif
     GC_bytes_allocd += GRANULES_TO_BYTES((word)lg);
     GC_ASSERT(NULL == ((void **)op)[1]);
   } else {
@@ -179,13 +182,13 @@ GC_core_gcj_malloc(size_t lb, const void *vtable_ptr, unsigned flags)
   return GC_clear_stack(op);
 }
 
-#  ifndef THREAD_LOCAL_ALLOC
+#  ifndef THREAD_GCJ_FREELISTS
 GC_API GC_ATTR_MALLOC void *GC_CALL
 GC_gcj_malloc(size_t lb, const void *vtable_ptr)
 {
   return GC_core_gcj_malloc(lb, vtable_ptr, 0 /* `flags` */);
 }
-#  endif /* !THREAD_LOCAL_ALLOC */
+#  endif
 
 GC_API GC_ATTR_MALLOC void *GC_CALL
 GC_gcj_malloc_ignore_off_page(size_t lb, const void *vtable_ptr)

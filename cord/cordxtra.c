@@ -164,7 +164,12 @@ CORD_fill_buf(CORD x, size_t i, size_t len, char *buf)
 int
 CORD_cmp(CORD x, CORD y)
 {
-  return CORD_ncmp(x, 0, y, 0, ~(size_t)0);
+  /*
+   * Note: we pass maximum value of signed `size_t` type instead of unsigned
+   * one, as otherwise gcc compiler might produce a warning that the specified
+   * bound exceeds the maximum object size.  It should not matter logically.
+   */
+  return CORD_ncmp(x, 0, y, 0, (~(size_t)0) >> 1);
 }
 
 int
@@ -428,6 +433,12 @@ CORD_str(CORD x, size_t start, CORD s)
   return match_pos;
 }
 
+static char
+CORD_ec_buf_char(size_t i, void *client_data)
+{
+  return ((char *)client_data)[i];
+}
+
 void
 CORD_ec_flush_buf(CORD_ec x)
 {
@@ -441,7 +452,13 @@ CORD_ec_flush_buf(CORD_ec x)
     OUT_OF_MEMORY;
   memcpy(s, x[0].ec_buf, len);
   s[len] = '\0';
-  x[0].ec_cord = CORD_cat_char_star(x[0].ec_cord, s, len);
+  if (memchr(s, '\0', len) != NULL) {
+    /* A string leaf cannot represent embedded NUL characters. */
+    x[0].ec_cord
+        = CORD_cat(x[0].ec_cord, CORD_from_fn(CORD_ec_buf_char, s, len));
+  } else {
+    x[0].ec_cord = CORD_cat_char_star(x[0].ec_cord, s, len);
+  }
   x[0].ec_bufptr = x[0].ec_buf;
 }
 
@@ -596,7 +613,7 @@ CORD_lf_func(size_t i, void *client_data)
   lf_state *state = (lf_state *)client_data;
   cache_line *volatile *cl_addr
       = &state->lf_cache[DIV_LINE_SZ(MOD_CACHE_SZ(i))];
-  cache_line *cl;
+  const cache_line *cl;
 
 #ifdef CORD_USE_GCC_ATOMIC
   cl = (cache_line *)__atomic_load_n(cl_addr, __ATOMIC_ACQUIRE);
@@ -662,27 +679,30 @@ CORD_from_file_lazy_inner(FILE *f, size_t len)
   return CORD_from_fn(CORD_lf_func, state, len);
 }
 
-CORD
-CORD_from_file_lazy(FILE *f)
+static long
+file_get_len_and_seek_begin(FILE *f)
 {
   long len;
 
-  if (fseek(f, 0l, SEEK_END) != 0 || (len = ftell(f)) < 0
-      || fseek(f, 0l, SEEK_SET) != 0) {
-    ABORT("Bad f argument or I/O failure");
-  }
-  return CORD_from_file_lazy_inner(f, (size_t)len);
+  if (fseek(f, 0l, SEEK_END) != 0)
+    ABORT("Bad f argument or I/O failure (fseek end)");
+  len = ftell(f);
+  if (len < 0 || fseek(f, 0l, SEEK_SET) != 0)
+    ABORT("Bad f argument or I/O failure (ftell or fseek set)");
+  return len;
+}
+
+CORD
+CORD_from_file_lazy(FILE *f)
+{
+  return CORD_from_file_lazy_inner(f, (size_t)file_get_len_and_seek_begin(f));
 }
 
 CORD
 CORD_from_file(FILE *f)
 {
-  long len;
+  long len = file_get_len_and_seek_begin(f);
 
-  if (fseek(f, 0l, SEEK_END) != 0 || (len = ftell(f)) < 0
-      || fseek(f, 0l, SEEK_SET) != 0) {
-    ABORT("Bad f argument or I/O failure");
-  }
   if (len < LAZY_THRESHOLD) {
     return CORD_from_file_eager(f);
   }

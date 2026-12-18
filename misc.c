@@ -2,7 +2,7 @@
  * Copyright 1988, 1989 Hans-J. Boehm, Alan J. Demers
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1999-2001 by Hewlett-Packard Company. All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -37,20 +37,21 @@
 #  include <floss.h>
 #endif
 
-#ifdef THREADS
+#if defined(GC_PTHREADS)                                       \
+    && (defined(USE_SPIN_LOCK) || !defined(USE_PTHREAD_LOCKS)) \
+    && (!defined(GC_WIN32_THREADS) || defined(USE_PTHREAD_LOCKS))
 #  if defined(SN_TARGET_PSP2)
 GC_INNER WapiMutex GC_allocate_ml_PSP2 = { 0, NULL };
-#  elif defined(GC_DEFN_ALLOCATE_ML) && !defined(USE_RWLOCK) \
-      || defined(SN_TARGET_PS3)
-#    include <pthread.h>
+#  endif
+#  if defined(USE_PTHREAD_LOCKS) && !defined(USE_RWLOCK)
 GC_INNER pthread_mutex_t GC_allocate_ml;
-#  else
+#  endif
+#else
 /*
  * For other platforms with threads, the allocator lock and, possibly,
  * `GC_lock_holder` are defined in the code for multi-threading support.
  */
-#  endif
-#endif /* THREADS */
+#endif
 
 #ifdef DYNAMIC_LOADING
 /*
@@ -72,94 +73,103 @@ GC_INNER pthread_mutex_t GC_allocate_ml;
 __thread unsigned char GC_cancel_disable_count = 0;
 #endif
 
-struct _GC_arrays GC_arrays /* `= { 0 }` */;
+/* `GC_VAR_ATTR` */ struct _GC_arrays GC_arrays /* `= { 0 }` */;
 
-GC_INNER unsigned GC_n_mark_procs = GC_RESERVED_MARK_PROCS;
+GC_INNER GC_VAR_ATTR unsigned GC_n_mark_procs = GC_RESERVED_MARK_PROCS;
 
-GC_INNER unsigned GC_n_kinds = GC_N_KINDS_INITIAL_VALUE;
+GC_INNER GC_VAR_ATTR unsigned GC_n_kinds = GC_N_KINDS_INITIAL_VALUE;
 
-ptr_t GC_stackbottom = NULL;
+GC_VAR_ATTR ptr_t GC_stackbottom = NULL;
 
-int GC_dont_gc = FALSE;
+GC_VAR_ATTR int GC_dont_gc = FALSE;
 
-int GC_dont_precollect = FALSE;
+GC_VAR_ATTR int GC_dont_precollect = FALSE;
 
-int GC_quiet = 0;
+GC_VAR_ATTR int GC_quiet = 0;
 
 #if !defined(NO_CLOCK) || !defined(SMALL_CONFIG)
-GC_INNER int GC_print_stats = 0;
+GC_INNER GC_VAR_ATTR int GC_print_stats = 0;
 #endif
 
 #ifdef MAKE_BACK_GRAPH
 #  ifdef GC_PRINT_BACK_HEIGHT
-GC_INNER GC_bool GC_print_back_height = TRUE;
+#    define PRINT_BACK_HEIGHT_INIT TRUE
 #  else
-GC_INNER GC_bool GC_print_back_height = FALSE;
+#    define PRINT_BACK_HEIGHT_INIT FALSE
 #  endif
+GC_INNER GC_VAR_ATTR GC_bool GC_print_back_height = PRINT_BACK_HEIGHT_INIT;
 #endif
 
 #ifndef NO_DEBUGGING
 #  ifdef GC_DUMP_REGULARLY
-GC_INNER GC_bool GC_dump_regularly = TRUE;
+#    define DUMP_REGULARLY_INIT TRUE
 #  else
-GC_INNER GC_bool GC_dump_regularly = FALSE;
+#    define DUMP_REGULARLY_INIT FALSE
 #  endif
+GC_INNER GC_VAR_ATTR GC_bool GC_dump_regularly = DUMP_REGULARLY_INIT;
 #endif
 
 #ifdef KEEP_BACK_PTRS
-GC_INNER long GC_backtraces = 0;
+GC_INNER GC_VAR_ATTR long GC_backtraces = 0;
 #endif
 
 #ifdef FIND_LEAK
-int GC_find_leak = 1;
+#  define FIND_LEAK_INIT 1
 #else
-int GC_find_leak = 0;
+#  define FIND_LEAK_INIT 0
 #endif
+GC_VAR_ATTR int GC_find_leak = FIND_LEAK_INIT;
 
 #if !defined(NO_FIND_LEAK) && !defined(SHORT_DBG_HDRS)
 #  ifdef GC_FINDLEAK_DELAY_FREE
-GC_INNER GC_bool GC_findleak_delay_free = TRUE;
+#    define FINDLEAK_DELAY_FREE_INIT TRUE
 #  else
-GC_INNER GC_bool GC_findleak_delay_free = FALSE;
+#    define FINDLEAK_DELAY_FREE_INIT FALSE
 #  endif
+GC_INNER GC_VAR_ATTR GC_bool GC_findleak_delay_free = FINDLEAK_DELAY_FREE_INIT;
 #endif /* !NO_FIND_LEAK && !SHORT_DBG_HDRS */
 
 #ifndef NO_ALL_INTERIOR_POINTERS
 #  ifdef ALL_INTERIOR_POINTERS
-int GC_all_interior_pointers = 1;
+#    define ALL_INTERIOR_POINTERS_INIT 1
 #  else
-int GC_all_interior_pointers = 0;
+#    define ALL_INTERIOR_POINTERS_INIT 0
 #  endif
+GC_VAR_ATTR int GC_all_interior_pointers = ALL_INTERIOR_POINTERS_INIT;
 #endif
 
 #ifdef FINALIZE_ON_DEMAND
-int GC_finalize_on_demand = 1;
+#  define FINALIZE_ON_DEMAND_INIT 1
 #else
-int GC_finalize_on_demand = 0;
+#  define FINALIZE_ON_DEMAND_INIT 0
 #endif
+GC_VAR_ATTR int GC_finalize_on_demand = FINALIZE_ON_DEMAND_INIT;
 
 #ifdef JAVA_FINALIZATION
-int GC_java_finalization = 1;
+#  define JAVA_FINALIZATION_INIT 1
 #else
-int GC_java_finalization = 0;
+#  define JAVA_FINALIZATION_INIT 0
 #endif
+GC_VAR_ATTR int GC_java_finalization = JAVA_FINALIZATION_INIT;
 
 /* All accesses to it should be synchronized to avoid data race. */
-GC_finalizer_notifier_proc GC_finalizer_notifier
+GC_VAR_ATTR GC_finalizer_notifier_proc GC_finalizer_notifier
     = (GC_finalizer_notifier_proc)0;
 
 #ifdef GC_FORCE_UNMAP_ON_GCOLLECT
-GC_INNER GC_bool GC_force_unmap_on_gcollect = TRUE;
+#  define FORCE_UNMAP_ON_GCOLLECT_INIT TRUE
 #else
-GC_INNER GC_bool GC_force_unmap_on_gcollect = FALSE;
+#  define FORCE_UNMAP_ON_GCOLLECT_INIT FALSE
 #endif
-
-#ifndef GC_LARGE_ALLOC_WARN_INTERVAL
-#  define GC_LARGE_ALLOC_WARN_INTERVAL 5
-#endif
+GC_INNER GC_VAR_ATTR GC_bool GC_force_unmap_on_gcollect
+    = FORCE_UNMAP_ON_GCOLLECT_INIT;
 
 #ifndef NO_BLACK_LISTING
-GC_INNER long GC_large_alloc_warn_interval = GC_LARGE_ALLOC_WARN_INTERVAL;
+#  ifndef GC_LARGE_ALLOC_WARN_INTERVAL
+#    define GC_LARGE_ALLOC_WARN_INTERVAL 5
+#  endif
+GC_INNER GC_VAR_ATTR long GC_large_alloc_warn_interval
+    = (GC_LARGE_ALLOC_WARN_INTERVAL);
 #endif
 
 STATIC void *GC_CALLBACK
@@ -170,14 +180,15 @@ GC_default_oom_fn(size_t bytes_requested)
 }
 
 /* All accesses to it should be synchronized to avoid data race. */
-GC_oom_func GC_oom_fn = GC_default_oom_fn;
+GC_VAR_ATTR GC_oom_func GC_oom_fn = GC_default_oom_fn;
 
 #ifdef CAN_HANDLE_FORK
 #  ifdef HANDLE_FORK
-GC_INNER int GC_handle_fork = 1;
+#    define HANDLE_FORK_INIT 1
 #  else
-GC_INNER int GC_handle_fork = FALSE;
+#    define HANDLE_FORK_INIT 0
 #  endif
+GC_INNER GC_VAR_ATTR int GC_handle_fork = HANDLE_FORK_INIT;
 
 #elif !defined(HAVE_NO_FORK)
 GC_API void GC_CALL
@@ -390,12 +401,12 @@ GC_clear_stack(void *arg)
   }
   BZERO(CAST_AWAY_VOLATILE_PVOID(dummy), sizeof(dummy));
 #  else
-  if (GC_gc_no != GC_stack_last_cleared) {
+  if (GC_gc_no + 1 != GC_stack_last_cleared_p1) {
     /* Start things over, so we clear the entire stack again. */
     if (UNLIKELY(NULL == GC_high_water))
       GC_high_water = (ptr_t)GC_stackbottom;
     GC_min_sp = GC_high_water;
-    GC_stack_last_cleared = GC_gc_no;
+    GC_stack_last_cleared_p1 = GC_gc_no + 1;
     GC_bytes_allocd_at_reset = GC_bytes_allocd;
   }
   /* Adjust `GC_high_water`. */
@@ -473,7 +484,7 @@ GC_base(void *p)
 GC_API int GC_CALL
 GC_is_heap_ptr(const void *p)
 {
-  bottom_index *bi;
+  const bottom_index *bi;
 
   GC_ASSERT(GC_is_initialized);
   GET_BI(p, bi);
@@ -809,10 +820,28 @@ GC_INNER CRITICAL_SECTION GC_write_cs;
 #endif
 
 #ifndef DONT_USE_ATEXIT
+#  if defined(GC_WIN32_THREADS) && !defined(MSWINCE)
+/* Is the process shutdown in progress? */
+static GC_bool
+is_win32_process_exiting(void)
+{
+  /* `RtlDllShutdownInProgress()` is not declared in some SDK headers. */
+  HMODULE hNtDll = GetModuleHandle(TEXT("ntdll.dll"));
+
+  if (hNtDll) {
+    FARPROC pfn = GetProcAddress(hNtDll, "RtlDllShutdownInProgress");
+
+    if (pfn)
+      return (*(BOOLEAN(WINAPI *)(void))(GC_funcptr_uint)pfn)() != 0;
+  }
+  return FALSE;
+}
+#  endif
+
 STATIC void
 GC_exit_check(void)
 {
-  if (GC_find_leak && !GC_skip_collect_atexit) {
+  if (GC_find_leak && GC_allow_collect_atexit) {
 #  ifdef THREADS
     /*
      * Check that the thread executing at-exit functions is the same as
@@ -824,6 +853,16 @@ GC_exit_check(void)
      * "Collecting from unknown thread" abort in `GC_push_all_stacks()`.
      */
     if (!GC_is_main_thread() || !GC_thread_is_registered())
+      return;
+#  endif
+#  if defined(GC_WIN32_THREADS) && !defined(MSWINCE)
+    /*
+     * If `ExitProcess()` has been called (i.e. `LdrShutdownProcess` is in
+     * progress), then all threads other than the current one might have
+     * already been terminated at arbitrary points and, thus, it is unsafe
+     * to run a collection as a GC lock (e.g., mark mutex) might be orphaned.
+     */
+    if (is_win32_process_exiting())
       return;
 #  endif
     GC_gcollect();
@@ -841,7 +880,7 @@ looping_handler(int sig)
   }
 }
 
-static GC_bool installed_looping_handler = FALSE;
+static GC_VAR_ATTR GC_bool installed_looping_handler = FALSE;
 
 static void
 maybe_install_looping_handler(void)
@@ -870,9 +909,9 @@ maybe_install_looping_handler(void)
 #if !defined(OS2) && !defined(GC_ANDROID_LOG) && !defined(NN_PLATFORM_CTR) \
     && !defined(NINTENDO_SWITCH)                                           \
     && (!defined(MSWIN32) || defined(CONSOLE_LOG)) && !defined(MSWINCE)
-STATIC int GC_stdout = GC_DEFAULT_STDOUT_FD;
-STATIC int GC_stderr = GC_DEFAULT_STDERR_FD;
-STATIC int GC_log = GC_DEFAULT_STDERR_FD;
+STATIC GC_VAR_ATTR int GC_stdout = GC_DEFAULT_STDOUT_FD;
+STATIC GC_VAR_ATTR int GC_stderr = GC_DEFAULT_STDERR_FD;
+STATIC GC_VAR_ATTR int GC_log = GC_DEFAULT_STDERR_FD;
 
 #  ifndef MSWIN32
 GC_API void GC_CALL
@@ -914,10 +953,11 @@ callee_saves_pushed_dummy_fn(ptr_t data, void *context)
 #endif
 
 #ifdef MANUAL_VDB
-static GC_bool manual_vdb_allowed = TRUE;
+#  define MANUAL_VDB_INIT TRUE
 #else
-static GC_bool manual_vdb_allowed = FALSE;
+#  define MANUAL_VDB_INIT FALSE
 #endif
+static GC_VAR_ATTR GC_bool manual_vdb_allowed = MANUAL_VDB_INIT;
 
 GC_API void GC_CALL
 GC_set_manual_vdb_allowed(int value)
@@ -964,6 +1004,9 @@ GC_get_supported_vdbs(void)
 #  endif
 #  ifdef SOFT_VDB
       | GC_VDB_SOFT
+#  endif
+#  ifdef UFFDWP_VDB
+      | GC_VDB_UFFDWP
 #  endif
       ;
 #endif
@@ -1039,7 +1082,7 @@ GC_init(void)
     return;
 #ifdef REDIRECT_MALLOC
   {
-    static GC_bool init_started = FALSE;
+    static GC_VAR_ATTR GC_bool init_started;
 
     if (init_started)
       ABORT("Redirected malloc() called during GC init");
@@ -1538,11 +1581,31 @@ GC_init(void)
 #endif
 #ifndef DONT_USE_ATEXIT
   if (GC_find_leak) {
+#  ifndef GC_NO_DEINIT
+    static GC_VAR_ATTR GC_bool atexit_registered;
+
     /*
-     * This is to give us at least one chance to detect leaks.
-     * This may report some very benign leaks, but...
+     * Prevent duplicate `GC_exit_check()` registration if the collector
+     * is reinitialized.
      */
-    atexit(GC_exit_check);
+    if (!atexit_registered)
+#  endif
+    {
+#  ifndef GC_NO_DEINIT
+      /* Note: `atexit_registered` should not be reset by `GC_deinit()`. */
+      atexit_registered = TRUE;
+#  endif
+      /*
+       * This is to give us at least one chance to detect leaks.
+       * This may report some very benign leaks, but...
+       */
+      atexit(GC_exit_check);
+    }
+#  if defined(GC_NO_DEINIT) && defined(SMALL_CONFIG)
+    /* `GC_allow_collect_atexit` is a macro defined to `TRUE`. */
+#  else
+    GC_allow_collect_atexit = TRUE;
+#  endif
   }
 #endif
   /*
@@ -1576,12 +1639,7 @@ GC_init(void)
 GC_API void GC_CALL
 GC_enable_incremental(void)
 {
-#if !defined(GC_DISABLE_INCREMENTAL) && !defined(KEEP_BACK_PTRS)
-  /*
-   * If we are keeping back pointers, the collector itself dirties all pages
-   * on which objects have been marked, making the incremental collection
-   * pointless.
-   */
+#ifndef GC_DISABLE_INCREMENTAL
   if (!GC_find_leak_inner && NULL == GETENV("GC_DISABLE_INCREMENTAL")) {
     LOCK();
     if (!GC_incremental) {
@@ -1682,7 +1740,7 @@ GC_deinit(void)
 
 #if (defined(MSWIN32) && !defined(CONSOLE_LOG)) || defined(MSWINCE)
 
-STATIC HANDLE GC_log = 0;
+STATIC GC_VAR_ATTR HANDLE GC_log = 0;
 
 #  ifdef THREADS
 #    if defined(PARALLEL_MARK) && !defined(GC_ALWAYS_MULTITHREADED)
@@ -1784,8 +1842,9 @@ GC_CreateLogFile(void)
     extParams.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     extParams.dwFileFlags
         = GC_print_stats == VERBOSE ? 0 : FILE_FLAG_WRITE_THROUGH;
-    hFile = CreateFile2(pathBuf, GENERIC_WRITE, FILE_SHARE_READ, CREATE_ALWAYS,
-                        &extParams);
+    hFile = CreateFile2(pathBuf, GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        CREATE_ALWAYS, &extParams);
   }
 
 #  else
@@ -1825,7 +1884,13 @@ GC_CreateLogFile(void)
 #    endif
   }
 
-  hFile = CreateFile(logPath, GENERIC_WRITE, FILE_SHARE_READ,
+  /*
+   * Note: `FILE_SHARE_WRITE` and `FILE_SHARE_DELETE` allow multiple
+   * instances of a program (e.g., run in parallel from the same directory)
+   * to open the same log file.
+   */
+  hFile = CreateFile(logPath, GENERIC_WRITE,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                      NULL /* `lpSecurityAttributes` */,
                      appendToFile ? OPEN_ALWAYS : CREATE_ALWAYS,
                      GC_print_stats == VERBOSE
@@ -1891,11 +1956,11 @@ GC_write(const char *buf, size_t len)
   /* There is no `CrtDbgReport()` in WinCE. */
   {
     WCHAR wbuf[1024];
+    int wlen = MultiByteToWideChar(CP_ACP, 0 /* `dwFlags` */, buf, len, wbuf,
+                                   sizeof(wbuf) / sizeof(wbuf[0]) - 1);
 
+    wbuf[wlen] = 0;
     /* Always use Unicode variant of `OutputDebugString()`. */
-    wbuf[MultiByteToWideChar(CP_ACP, 0 /* `dwFlags` */, buf, len, wbuf,
-                             sizeof(wbuf) / sizeof(wbuf[0]) - 1)]
-        = 0;
     OutputDebugStringW(wbuf);
   }
 #    else
@@ -1910,9 +1975,9 @@ GC_write(const char *buf, size_t len)
 #  define WRITE(f, buf, len) GC_write(buf, len)
 
 #elif defined(OS2)
-STATIC FILE *GC_stdout = NULL;
-STATIC FILE *GC_stderr = NULL;
-STATIC FILE *GC_log = NULL;
+STATIC GC_VAR_ATTR FILE *GC_stdout = NULL;
+STATIC GC_VAR_ATTR FILE *GC_stderr = NULL;
+STATIC GC_VAR_ATTR FILE *GC_log = NULL;
 
 /* Initialize `GC_log` (and the friends) passed to `GC_write()`. */
 STATIC void
@@ -2155,7 +2220,7 @@ GC_default_warn_proc(const char *msg, GC_uintptr_t arg)
   GC_warn_printf(msg, arg);
 }
 
-GC_INNER GC_warn_proc GC_current_warn_proc = GC_default_warn_proc;
+GC_INNER GC_VAR_ATTR GC_warn_proc GC_current_warn_proc = GC_default_warn_proc;
 
 GC_API void GC_CALLBACK
 GC_ignore_warn_proc(const char *msg, GC_uintptr_t arg)
@@ -2197,7 +2262,7 @@ GC_default_on_abort(const char *msg)
 #if !defined(SMALL_CONFIG)
 #  ifndef DONT_USE_ATEXIT
   /* Disable at-exit garbage collection. */
-  GC_skip_collect_atexit = TRUE;
+  GC_allow_collect_atexit = FALSE;
 #  endif
 
   if (msg != NULL) {
@@ -2252,7 +2317,7 @@ GC_default_on_abort(const char *msg)
 }
 
 #ifndef SMALL_CONFIG
-GC_abort_func GC_on_abort = GC_default_on_abort;
+GC_VAR_ATTR GC_abort_func GC_on_abort = GC_default_on_abort;
 #endif
 
 GC_API void GC_CALL

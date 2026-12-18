@@ -4,7 +4,7 @@
  * Copyright (c) 1998 by Fergus Henderson.  All rights reserved.
  * Copyright (c) 2000-2009 by Hewlett-Packard Development Company.
  * All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -23,8 +23,8 @@
 #  ifdef NACL
 #    include <sys/time.h>
 #  else
+#    include "private/darwin_semaphore.h"
 #    include <errno.h>
-#    include <semaphore.h>
 #    include <signal.h>
 #    include <time.h>
 #  endif /* !NACL */
@@ -73,8 +73,7 @@ int GC_nacl_thread_used[MAX_NACL_GC_THREADS];
 
 #  else /* !NACL */
 
-#    if (!defined(AO_HAVE_load_acquire) || !defined(AO_HAVE_store_release)) \
-        && !defined(CPPCHECK)
+#    if !defined(AO_HAVE_load_acquire) || !defined(AO_HAVE_store_release)
 #      error AO_load_acquire and/or AO_store_release are missing;
 #      error please define AO_REQUIRE_CAS manually
 #    endif
@@ -471,10 +470,7 @@ suspend_restart_barrier(int n_live_threads)
         ABORT("sem_wait failed");
     }
   }
-#    ifdef GC_ASSERTIONS
-  sem_getvalue(&GC_suspend_ack_sem, &i);
-  GC_ASSERT(0 == i);
-#    endif
+  GC_ASSERT(0 == sem_getvalue(&GC_suspend_ack_sem, &i) && 0 == i);
 }
 
 #    define WAIT_UNIT 3000 /* us */
@@ -489,11 +485,12 @@ resend_lost_signals(int n_live_threads, int (*suspend_restart_all)(void))
     unsigned long wait_usecs = 0; /*< total wait since retry */
     int retry = 0;
     int prev_sent = 0;
+    int ack_count = 0;
 
     for (;;) {
-      int ack_count;
 
-      sem_getvalue(&GC_suspend_ack_sem, &ack_count);
+      if (sem_getvalue(&GC_suspend_ack_sem, &ack_count) == -1)
+        ABORT("sem_getvalue failed");
       if (ack_count == n_live_threads)
         break;
       if (wait_usecs > RETRY_INTERVAL) {
@@ -510,7 +507,8 @@ resend_lost_signals(int n_live_threads, int (*suspend_restart_all)(void))
 
         GC_COND_LOG_PRINTF("Resent %d signals after timeout, retry: %d\n",
                            newly_sent, retry);
-        sem_getvalue(&GC_suspend_ack_sem, &ack_count);
+        if (sem_getvalue(&GC_suspend_ack_sem, &ack_count) == -1)
+          ABORT("sem_getvalue failed");
         if (newly_sent < n_live_threads - ack_count) {
           WARN("Lost some threads while stopping or starting world?!\n", 0);
           n_live_threads = ack_count + newly_sent;

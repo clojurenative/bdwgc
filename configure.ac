@@ -1,6 +1,6 @@
 # Copyright (c) 1999-2001 by Red Hat, Inc. All rights reserved.
 # Copyright (c) 2005-2009 Hewlett-Packard Development Company, L.P.
-# Copyright (c) 2009-2025 Ivan Maidanski
+# Copyright (c) 2009-2026 Ivan Maidanski
 #
 # THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
 # OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -196,14 +196,6 @@ AC_ARG_ENABLE(thread-local-alloc,
         ;;
      esac])
 
-AC_ARG_ENABLE(threads-discovery,
-    [AS_HELP_STRING([--disable-threads-discovery],
-                    [disable support for threads discovery])])
-if test "${enable_threads_discovery}" = no; then
-    AC_DEFINE([GC_NO_THREADS_DISCOVERY], 1,
-              [Disable threads discovery support in the collector.])
-fi
-
 AC_ARG_ENABLE(cplusplus,
     [AS_HELP_STRING([--enable-cplusplus], [install C++ support])])
 
@@ -339,11 +331,7 @@ case "$THREADS" in
   mcf | win32)
     AC_DEFINE(GC_THREADS)
     use_parallel_mark=$enable_parallel_mark
-    if test "${enable_parallel_mark}" != no \
-            -o "${enable_shared}" != yes -o "${enable_static}" != no; then
-      # Imply `THREAD_LOCAL_ALLOC` unless `GC_DLL`.
-      use_thread_local_alloc=$enable_thread_local_alloc
-    fi
+    use_thread_local_alloc=$enable_thread_local_alloc
     if test "${enable_win32_dllmain}" = yes; then
       AC_DEFINE(GC_INSIDE_DLL, 1,
                 [Enable Win32 `DllMain`-based approach of threads
@@ -507,7 +495,7 @@ AM_CONDITIONAL(AVOID_CPP_LIB,test $avoid_cpp_lib = yes)
 AC_CHECK_HEADER([execinfo.h], [],
     [AC_DEFINE([GC_MISSING_EXECINFO_H], [1], [Missing `execinfo.h` header.])])
 
-# extra `LD` flags which are required for targets.
+# Extra `LD` flags which are required for targets.
 case "${host}" in
   *-*-darwin*)
     extra_ldflags_libgc=-Wl,-single_module
@@ -894,7 +882,13 @@ AC_LINK_IFELSE([AC_LANG_PROGRAM([#include <wchar.h>],
 CFLAGS="$old_CFLAGS"
 
 # `pthread_setname_np`, if available, may have 1, 2 or 3 arguments.
-AS_IF([test "$THREADS" = posix],
+ac_is_darwin=no
+case "${host}" in
+  *-*-darwin*)
+    ac_is_darwin=yes
+    ;;
+esac
+AS_IF([test "$THREADS" = posix -o $ac_is_darwin = yes],
   [AC_MSG_CHECKING(for pthread_setname_np)
    old_CFLAGS="$CFLAGS"
    CFLAGS="$CFLAGS $CFLAGS_EXTRA -Werror"

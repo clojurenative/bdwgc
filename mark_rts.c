@@ -1,7 +1,7 @@
 /*
  * Copyright 1988, 1989 Hans-J. Boehm, Alan J. Demers
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
- * Copyright (c) 2009-2025 Ivan Maidanski
+ * Copyright (c) 2009-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -27,7 +27,7 @@
  */
 
 /* Register dynamic library data segments. */
-int GC_no_dls = 0;
+GC_VAR_ATTR int GC_no_dls = 0;
 
 #if !defined(NO_DEBUGGING) || defined(GC_ASSERTIONS)
 GC_INNER word
@@ -481,7 +481,7 @@ GC_is_tmp_root(void *p)
 }
 #endif /* !NO_DEBUGGING */
 
-GC_INNER ptr_t
+GC_ATTR_NOINLINE GC_INNER ptr_t
 GC_approx_sp(void)
 {
   volatile ptr_t sp;
@@ -901,17 +901,8 @@ custom_push_current_stack(ptr_t arg, void *context)
     ptr_t bs_lo;
     size_t stack_size;
 
-    {
-      /* TODO: Support real `ps_ofs` here. */
-#    ifdef CPPCHECK
-      volatile size_t ps_ofs = 0;
-#    else
-#      define ps_ofs 0
-#    endif
-
-      GET_PROCEDURE_STACK_LOCAL(ps_ofs, &bs_lo, &stack_size);
-#    undef ps_ofs
-    }
+    /* TODO: Support real `ps_ofs` here. */
+    GET_PROCEDURE_STACK_LOCAL(0 /* `ps_ofs` */, &bs_lo, &stack_size);
     GC_ASSERT(bs_lo != NULL && (ADDR(bs_lo) & (ALIGNMENT - 1)) == 0);
     GC_ASSERT((stack_size & (ALIGNMENT - 1)) == 0);
     pdata->push_all((void **)bs_lo, (void **)(bs_lo + stack_size), pdata->cd,
@@ -956,7 +947,7 @@ GC_custom_push_regs_and_stack(GC_custom_push_proc fn, void *client_data,
   UNUSED_ARG(cold_gc_frame);
 }
 
-GC_INNER void (*GC_push_typed_structures)(void) = 0;
+GC_INNER GC_VAR_ATTR void (*GC_push_typed_structures)(void) = 0;
 
 GC_INNER void
 GC_cond_register_dynamic_libraries(void)

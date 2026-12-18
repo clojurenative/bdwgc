@@ -2,7 +2,7 @@
  * Copyright 1988, 1989 Hans-J. Boehm, Alan J. Demers
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996 by Silicon Graphics.  All rights reserved.
- * Copyright (c) 2009-2025 Ivan Maidanski
+ * Copyright (c) 2009-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -67,7 +67,7 @@
 #  include <assert.h>
 #endif
 
-#if defined(_DEBUG) && (_MSC_VER >= 1900 /* VS 2015+ */)
+#if defined(_MSC_VER) && defined(_DEBUG) && _MSC_VER >= 1900 /*< VS 2015+ */
 #  ifndef _CRTDBG_MAP_ALLOC
 #    define _CRTDBG_MAP_ALLOC
 #  endif
@@ -694,7 +694,7 @@ static unsigned __stdcall
 #  else
 static THREAD_RET_TYPE_CALL_CONV
 #  endif
-    tiny_reverse_test(void *p_resumed)
+tiny_reverse_test(void *p_resumed)
 {
 #  ifdef TEST_THREAD_SUSPENDED
   if (p_resumed != NULL) {
@@ -1257,27 +1257,63 @@ alloc_small(int n)
 
 #include "gc/gc_inline.h"
 
+static void *
+test_tfl_words(void **tiny_fl)
+{
+  void *result;
+
+  GC_MALLOC_WORDS(result, 11, tiny_fl);
+  CHECK_OUT_OF_MEMORY(result);
+  return result;
+}
+
+static void *
+test_tfl_atomic_words(void **tiny_fl)
+{
+  void *result;
+
+  GC_MALLOC_ATOMIC_WORDS(result, 20, tiny_fl);
+  CHECK_OUT_OF_MEMORY(result);
+  return result;
+}
+
+#if !defined(CPPCHECK)
+static void *
+test_tfl_cons(void **tiny_fl, void *first, void *second)
+{
+  void *result;
+
+  /* Workaround "variable l can be declared as pointer to const" warning. */
+  GC_CONS(result, first, second, tiny_fl);
+  CHECK_OUT_OF_MEMORY(result);
+  return result;
+}
+#endif
+
 static void
 test_tfls(void)
 {
-  void *results[3];
+  void *results[2];
   void *tfls[3][GC_TINY_FREELISTS];
 
   if (!GC_get_dont_add_byte_at_end() && GC_get_all_interior_pointers()) {
     /* Skip. */
     return;
   }
-
   BZERO(tfls, sizeof(tfls));
+  /*
+   * Test the tiny-free-list allocation macros in separate functions (one per
+   * kind) to avoid "stack-based buffer overflow" FP warning reported by the
+   * gcc static analyzer.
+   */
+  results[0] = test_tfl_words(tfls[0]);
+  results[1] = test_tfl_atomic_words(tfls[1]);
   /* TODO: Improve testing of `GC_FAST_MALLOC_GRANS` functionality. */
-  GC_MALLOC_WORDS(results[0], 11, tfls[0]);
-  CHECK_OUT_OF_MEMORY(results[0]);
-  GC_MALLOC_ATOMIC_WORDS(results[1], 20, tfls[1]);
-  CHECK_OUT_OF_MEMORY(results[1]);
-#if !defined(CPPCHECK)
-  /* Workaround "variable l can be declared as pointer to const" warning. */
-  GC_CONS(results[2], results[0], results[1], tfls[2]);
-  CHECK_OUT_OF_MEMORY(results[2]);
+#if defined(CPPCHECK)
+  GC_noop1_ptr(results[0]);
+  GC_noop1_ptr(results[1]);
+#else
+  GC_noop1_ptr(test_tfl_cons(tfls[2], results[0], results[1]));
 #endif
 }
 
@@ -1777,6 +1813,22 @@ run_one_test(void)
     pid_t child_pid = getpid();
 
     GC_atfork_child();
+#  if defined(AO_USE_PTHREAD_DEFS) && !defined(GC_BUILTIN_ATOMIC) \
+      && defined(GC_PTHREADS) && !defined(NN_PLATFORM_CTR)
+    /*
+     * Reinitialize the lock used by emulated AO primitives in this
+     * executable file.  The lock might be shared with the collector or not,
+     * depending on the linkage of the collector and libatomic_ops libraries,
+     * and depending on whether `AO_USE_PTHREAD_DEFS` macro was defined
+     * during the collector build.  However, as `fork_child_proc()` does not
+     * create new threads, it is safe to reinitialize the lock once more.
+     */
+    {
+      pthread_mutex_t lock_local = PTHREAD_MUTEX_INITIALIZER;
+
+      BCOPY(&lock_local, &AO_pt_lock, sizeof(AO_pt_lock));
+    }
+#  endif
     if (print_stats)
       GC_log_printf("Started a child process, pid= %ld\n", (long)child_pid);
 #  ifdef PARALLEL_MARK
@@ -1916,10 +1968,11 @@ test_long_mult(void)
 {
   unsigned32 hp, lp;
 
+  /* Check that it splits a 64-bit product into 32-bit parts correctly. */
   LONG_MULT(hp, lp, (unsigned32)0x1234567UL, (unsigned32)0xfedcba98UL);
   TEST_ASSERT(hp == (unsigned32)0x121fa00UL);
   TEST_ASSERT(lp == (unsigned32)0x23e20b28UL);
-
+  /* A check to exercise cross-term accumulation and carry propagation. */
   LONG_MULT(hp, lp, (unsigned32)0xdeadbeefUL, (unsigned32)0xefcdab12UL);
   TEST_ASSERT(hp == (unsigned32)0xd0971b30UL);
   TEST_ASSERT(lp == (unsigned32)0xbd2411ceUL);
@@ -2020,6 +2073,7 @@ check_heap_stats(void)
   }
   obj_count = 0;
   (void)GC_call_with_reader_lock(count_reachable_objs, &obj_count, 0);
+  GC_printf("Running on " OS_TYPE "/" MACH_TYPE " target\n");
 #ifdef THREADS
   GC_printf("Completed %u tests (concurrently)\n", n_tests);
 #else
@@ -2083,24 +2137,24 @@ check_heap_stats(void)
             (unsigned long)GC_get_total_bytes());
   GC_printf("Total memory use by allocated blocks is %lu bytes\n",
             (unsigned long)GC_get_memory_use());
-  GC_printf("Final heap size is %lu bytes\n",
-            (unsigned long)GC_get_heap_size());
-  if (GC_get_total_bytes() < (size_t)n_tests *
 #ifdef VERY_SMALL_CONFIG
-                                 2700000
+#  define MIN_TOTAL_BYTES_PER_TEST 2700000
 #else
-                                 33500000
+#  define MIN_TOTAL_BYTES_PER_TEST 33500000
 #endif
-  ) {
+  if (GC_get_total_bytes() < (size_t)n_tests * MIN_TOTAL_BYTES_PER_TEST) {
     GC_printf("Incorrect execution - missed some allocations\n");
     FAIL;
   }
-  if (GC_get_heap_size() + GC_get_unmapped_bytes() > max_heap_sz
-      && !GC_get_find_leak()) {
+  /*
+   * The heap size is a high-water mark, which could be large temporarily
+   * if garbage collection is disabled (e.g. during `dlopen`).  Check the
+   * memory in use after the repeated collections instead.
+   */
+  if (GC_get_memory_use() > max_heap_sz && !GC_get_find_leak()) {
     GC_printf("Unexpected heap growth - collector may be broken"
-              " (heapsize: %lu, expected: %lu)\n",
-              (unsigned long)(GC_get_heap_size() + GC_get_unmapped_bytes()),
-              (unsigned long)max_heap_sz);
+              " (memory use: %lu, expected: %lu)\n",
+              (unsigned long)GC_get_memory_use(), (unsigned long)max_heap_sz);
     FAIL;
   }
 #ifdef USE_MUNMAP
@@ -2160,20 +2214,6 @@ warn_proc(const char *msg, GC_uintptr_t arg)
 static void
 enable_incremental_mode(void)
 {
-#ifndef NO_INCREMENTAL
-  unsigned vdbs = (unsigned)COVERT_DATAFLOW(GC_get_supported_vdbs());
-#endif
-
-  GC_printf("Running on " OS_TYPE "/" MACH_TYPE " target\n");
-#ifndef NO_INCREMENTAL
-  if (vdbs != GC_VDB_NONE)
-    GC_printf(
-        "Supported VDBs:%s%s%s%s%s%s\n", vdbs & GC_VDB_MANUAL ? " manual" : "",
-        vdbs & GC_VDB_DEFAULT ? " default" : "",
-        vdbs & GC_VDB_GWW ? " gww" : "", vdbs & GC_VDB_PROC ? " proc" : "",
-        vdbs & GC_VDB_SOFT ? " soft" : "",
-        vdbs & GC_VDB_MPROTECT ? " mprotect" : "");
-#endif
   initial_heapsize = GC_get_heap_size();
 #if (defined(TEST_DEFAULT_VDB) || defined(TEST_MANUAL_VDB) \
      || !defined(DEFAULT_VDB))                             \
@@ -2181,7 +2221,21 @@ enable_incremental_mode(void)
 #  if !defined(MAKE_BACK_GRAPH) && !defined(NO_INCREMENTAL)   \
       && !(defined(USE_PROC_FOR_LIBRARIES) && defined(LINUX)) \
       && !defined(REDIRECT_MALLOC)
-  GC_enable_incremental();
+  {
+    unsigned vdbs = (unsigned)COVERT_DATAFLOW(GC_get_supported_vdbs());
+
+    GC_enable_incremental();
+    TEST_ASSERT(GC_is_init_called());
+    if (vdbs != GC_VDB_NONE)
+      GC_printf("Supported VDBs:%s%s%s%s%s%s%s\n",
+                vdbs & GC_VDB_MANUAL ? " manual" : "",
+                vdbs & GC_VDB_DEFAULT ? " default" : "",
+                vdbs & GC_VDB_GWW ? " gww" : "",
+                vdbs & GC_VDB_PROC ? " proc" : "",
+                vdbs & GC_VDB_SOFT ? " soft" : "",
+                vdbs & GC_VDB_UFFDWP ? " uffdwp" : "",
+                vdbs & GC_VDB_MPROTECT ? " mprotect" : "");
+  }
 #  endif
   if (GC_is_incremental_mode()) {
     if (GC_get_manual_vdb_allowed()) {
@@ -2195,6 +2249,9 @@ enable_incremental_mode(void)
       case GC_VDB_PROC:
       case GC_VDB_SOFT:
         GC_printf("Reading dirty bits from /proc\n");
+        break;
+      case GC_VDB_UFFDWP:
+        GC_printf("Using userfaultfd in write-protect mode\n");
         break;
       case GC_VDB_MPROTECT:
         GC_printf("Emulating dirty bits with mprotect/signals%s\n",
@@ -2211,7 +2268,8 @@ enable_incremental_mode(void)
 #endif
 }
 
-#if defined(_DEBUG) && (_MSC_VER >= 1900 /* VS 2015+ */) && !defined(THREADS)
+#if defined(_MSC_VER) && defined(_DEBUG) && _MSC_VER >= 1900 /*< VS 2015+ */ \
+    && !defined(THREADS)
 /*
  * Ensure that there is no system-malloc-allocated objects at normal exit
  * (i.e. no such memory leaked).
@@ -2258,7 +2316,8 @@ window_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
   return ret;
 }
 
-static DWORD __stdcall thr_window(void *arg)
+static DWORD __stdcall
+thr_window(void *arg)
 {
   WNDCLASS win_class = { CS_NOCLOSE,
                          window_proc,
@@ -2467,18 +2526,11 @@ main(void)
      * e.g. when `malloc` redirection is on.
      */
     GC_clear_exclusion_table();
-#if defined(THREADS) && !defined(TEST_NO_THREADS_DISCOVERY)              \
-    && !defined(GC_NO_THREADS_DISCOVERY) && !defined(THREAD_LOCAL_ALLOC) \
-    && (defined(DARWIN)                                                  \
-        || (defined(GC_WIN32_THREADS) && defined(GC_DLL)                 \
-            && !defined(MSWINCE)))
+#if defined(GC_WIN32_THREADS) && !defined(TEST_NO_THREADS_DISCOVERY) \
+    && !defined(GC_NO_THREADS_DISCOVERY)
     /* Test with implicit thread registration. */
     GC_use_threads_discovery();
-#  ifdef DARWIN
-    GC_printf("Using Darwin task-threads-based world stop and push\n");
-#  else
     GC_printf("Using DllMain to track threads\n");
-#  endif
 #endif
   }
 #ifdef THREADS
@@ -2619,6 +2671,7 @@ main(void)
   (void)GC_get_is_valid_displacement_print_proc();
   (void)GC_get_is_visible_print_proc();
   (void)GC_get_pages_executable();
+  (void)GC_get_unmapped_bytes();
   (void)GC_get_warn_proc();
   GC_finish_and_disable();
   (void)GC_is_disabled();
@@ -2667,9 +2720,6 @@ main(void)
   AO_nop();
 #  endif
   UNTESTED(GC_abort_on_oom);
-#  ifndef GC_NO_DEINIT
-  UNTESTED(GC_deinit);
-#  endif
 #  ifdef THREADS
   UNTESTED(GC_register_altstack);
 #  endif

@@ -14,7 +14,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 
 // The Zig version here should match that in file `build.zig.zon`.
-const zig_min_required_version = "0.14.0";
+const zig_min_required_version = "0.17.0";
 
 // TODO: specify `PACKAGE_VERSION`.
 
@@ -26,7 +26,7 @@ const LIBGCCPP_SHARED_VERSION = "1.5.0";
 
 // Compared to the `cmake` script, some definitions and compiler options are
 // hard-coded here, which is natural because `build.zig` is only built with
-// the Zig build system and Zig ships with an embedded clang (as of zig 0.14).
+// the Zig build system and Zig ships with an embedded clang.
 // As a consequence, we do not have to support lots of different compilers
 // (a notable exception is msvc target which implies use of the corresponding
 // native compiler).
@@ -55,14 +55,13 @@ pub fn build(b: *std.Build) void {
 
     // Customize build by passing "-D<option_name>[=false]" in command line.
     const enable_cplusplus = b.option(bool, "enable_cplusplus", "C++ support") orelse false;
-    const linkage = b.option(std.builtin.LinkMode, "linkage", "Build shared libraries (otherwise static ones)") orelse .dynamic;
+    const linkage = b.option(std.lang.LinkMode, "linkage", "Build shared libraries (otherwise static ones)") orelse .dynamic;
     const build_cord = b.option(bool, "build_cord", "Build cord library") orelse true;
     const cflags_extra = b.option([]const u8, "CFLAGS_EXTRA", "Extra user-defined cflags") orelse "";
     // TODO: support `enable_docs`
     const enable_threads = b.option(bool, "enable_threads", "Support threads") orelse default_enable_threads;
     const enable_parallel_mark = b.option(bool, "enable_parallel_mark", "Parallelize marking and free list construction") orelse true;
     const enable_thread_local_alloc = b.option(bool, "enable_thread_local_alloc", "Turn on thread-local allocation optimization") orelse true;
-    const enable_threads_discovery = b.option(bool, "enable_threads_discovery", "Support for threads discovery") orelse true;
     const enable_rwlock = b.option(bool, "enable_rwlock", "Enable reader mode of the allocator lock") orelse false;
     const enable_throw_bad_alloc_library = b.option(bool, "enable_throw_bad_alloc_library", "Turn on C++ gctba library build") orelse true;
     const enable_gcj_support = b.option(bool, "enable_gcj_support", "Support for gcj") orelse true;
@@ -92,9 +91,9 @@ pub fn build(b: *std.Build) void {
     const install_headers = b.option(bool, "install_headers", "Install header and pkg-config metadata files") orelse true;
     // TODO: support `with_libatomic_ops`, `without_libatomic_ops`
 
-    var source_files: std.ArrayListUnmanaged([]const u8) = .empty;
+    var source_files: std.ArrayList([]const u8) = .empty;
     defer source_files.deinit(b.allocator);
-    var flags: std.ArrayListUnmanaged([]const u8) = .empty;
+    var flags: std.ArrayList([]const u8) = .empty;
     defer flags.deinit(b.allocator);
 
     // Always enabled.
@@ -139,6 +138,13 @@ pub fn build(b: *std.Build) void {
         if (enable_parallel_mark) {
             flags.append(b.allocator, "-D PARALLEL_MARK") catch unreachable;
         }
+        if (enable_thread_local_alloc) {
+            flags.append(b.allocator, "-D THREAD_LOCAL_ALLOC") catch unreachable;
+            source_files.appendSlice(b.allocator, &.{
+                "specific.c",
+                "thread_local_alloc.c",
+            }) catch unreachable;
+        }
         if (t.os.tag != .windows) { // assume `pthreads`
             // TODO: support cygwin when supported by zig
             // Zig comes with clang which supports GCC atomic intrinsics.
@@ -157,25 +163,13 @@ pub fn build(b: *std.Build) void {
             // Common defines for POSIX platforms.
             flags.append(b.allocator, "-D _REENTRANT") catch unreachable;
             // TODO: some targets might need `_PTHREADS` defined too.
-            if (enable_thread_local_alloc) {
-                flags.append(b.allocator, "-D THREAD_LOCAL_ALLOC") catch unreachable;
-                source_files.appendSlice(b.allocator, &.{
-                    "specific.c",
-                    "thread_local_alloc.c",
-                }) catch unreachable;
-            }
-            // Message for clients: Explicit `GC_INIT` call may be required.
+            // Message for clients: Explicit `GC_INIT()` calls may be required.
             if (enable_handle_fork and !disable_handle_fork) {
                 flags.append(b.allocator, "-D HANDLE_FORK") catch unreachable;
             }
         } else {
             // Assume the GCC atomic intrinsics are supported.
             flags.append(b.allocator, "-D GC_BUILTIN_ATOMIC") catch unreachable;
-            if (enable_thread_local_alloc and (enable_parallel_mark or linkage != .dynamic)) {
-                // Imply `THREAD_LOCAL_ALLOC` unless `GC_DLL`.
-                flags.append(b.allocator, "-D THREAD_LOCAL_ALLOC") catch unreachable;
-                source_files.append(b.allocator, "thread_local_alloc.c") catch unreachable;
-            }
             flags.append(b.allocator, "-D EMPTY_GETENV_RESULTS") catch unreachable;
             source_files.appendSlice(b.allocator, &.{
                 // Add `pthread_start.c` file just in case client defines
@@ -237,7 +231,7 @@ pub fn build(b: *std.Build) void {
     if (!enable_gc_dump) {
         flags.append(b.allocator, "-D NO_DEBUGGING") catch unreachable;
     }
-    if (optimize != .Debug) {
+    if (optimize != .debug) {
         flags.append(b.allocator, "-D NDEBUG") catch unreachable;
     }
 
@@ -272,7 +266,7 @@ pub fn build(b: *std.Build) void {
     }
 
     if (!enable_dynamic_loading) {
-        flags.append(b.allocator, "-D IGNORE_DDYNAMIC_LOADING") catch unreachable;
+        flags.append(b.allocator, "-D IGNORE_DYNAMIC_LOADING") catch unreachable;
     }
 
     if (!enable_register_main_static_data) {
@@ -285,10 +279,6 @@ pub fn build(b: *std.Build) void {
 
     if (enable_gc_assertions) {
         flags.append(b.allocator, "-D GC_ASSERTIONS") catch unreachable;
-    }
-
-    if (!enable_threads_discovery) {
-        flags.append(b.allocator, "-D GC_NO_THREADS_DISCOVERY") catch unreachable;
     }
 
     if (enable_sigrt_signals) {
@@ -392,11 +382,13 @@ pub fn build(b: *std.Build) void {
     // `pthread_setname_np`, if available, may have 1, 2 or 3 arguments.
     if (t.os.tag.isDarwin()) {
         flags.append(b.allocator, "-D HAVE_PTHREAD_SETNAME_NP_WITHOUT_TID") catch unreachable;
-    } else if (t.os.tag == .linux) {
-        flags.append(b.allocator, "-D HAVE_PTHREAD_SETNAME_NP_WITH_TID") catch unreachable;
-    } else {
-        // TODO: support `HAVE_PTHREAD_SETNAME_NP_WITH_TID_AND_ARG`
-        // and `HAVE_PTHREAD_SET_NAME_NP` targets.
+    } else if (enable_threads) {
+        if (t.os.tag == .linux) {
+            flags.append(b.allocator, "-D HAVE_PTHREAD_SETNAME_NP_WITH_TID") catch unreachable;
+        } else {
+            // TODO: support `HAVE_PTHREAD_SETNAME_NP_WITH_TID_AND_ARG`
+            // and `HAVE_PTHREAD_SET_NAME_NP` targets.
+        }
     }
 
     if (t.os.tag != .windows) {
@@ -404,23 +396,15 @@ pub fn build(b: *std.Build) void {
         flags.append(b.allocator, "-D HAVE_DLADDR") catch unreachable;
     }
 
-    // TODO: as of zig 0.14, exception.h and getsect.h are not provided
-    // by zig itself for Darwin target.
-    if (t.os.tag.isDarwin() and !target.query.isNative()) {
-        flags.append(b.allocator, "-D MISSING_MACH_O_GETSECT_H") catch unreachable;
-        flags.append(b.allocator, "-D NO_MPROTECT_VDB") catch unreachable;
-    }
-
     if (enable_cplusplus and enable_werror) {
-        if (linkage == .dynamic and t.os.tag == .windows or t.abi == .msvc) {
+        if ((linkage == .dynamic and t.os.tag == .windows) or t.abi == .msvc) {
             // Avoid "replacement operator new[] cannot be declared inline"
             // warnings.
             flags.append(b.allocator, "-Wno-inline-new-delete") catch unreachable;
         }
+        // TODO: suppress "argument unused during compilation: -nostdinc++"
+        // warning (as of zig 0.17).
         if (t.abi == .msvc) {
-            // TODO: as of zig 0.14,
-            // "argument unused during compilation: -nostdinc++" warning is
-            // reported if using MS compiler.
             flags.append(b.allocator, "-Wno-unused-command-line-argument") catch unreachable;
         }
     }
@@ -450,7 +434,7 @@ pub fn build(b: *std.Build) void {
     });
     gc.root_module.addIncludePath(b.path("include"));
     if (linkage == .dynamic and t.abi == .msvc) {
-        gc.root_module.linkSystemLibrary("user32", .{});
+        gc.root_module.linkSystemLibrary("user32", .{ .use_pkg_config = .no });
     }
 
     var gccpp: *std.Build.Step.Compile = undefined;
@@ -584,7 +568,7 @@ pub fn build(b: *std.Build) void {
         // might not work (because own set of opened `FILE` instances
         // is maintained by each copy of the C library thus making
         // impossible to pass `FILE` pointer from `.exe` to `.dll` code).
-        // TODO: as of zig 0.15.2, it is not possible to force linking
+        // TODO: as of zig 0.17, it is not possible to force linking
         // `msvcrt.lib` instead of `libcmt.lib` file.
         addTestExt(b, gc, test_step, flags, "cordtest", "cord/tests/cordtest.c", .{
             .lib2 = cord,
@@ -641,20 +625,19 @@ pub fn build(b: *std.Build) void {
 
 fn linkLibCpp(lib: *std.Build.Step.Compile) void {
     const t = lib.rootModuleTarget();
+    // TODO: workaround "compilation of libcxxabi failed" (as of zig 0.17).
     if (t.abi == .msvc) {
-        // TODO: as of zig 0.14, "unable to build libcxxabi" warning is
-        // reported if linking C++ code using MS compiler.
         lib.root_module.link_libc = true;
     } else {
         lib.root_module.link_libcpp = true;
     }
 }
 
-fn addTest(b: *std.Build, gc: *std.Build.Step.Compile, test_step: *std.Build.Step, flags: std.ArrayListUnmanaged([]const u8), testname: []const u8, filename: []const u8) void {
+fn addTest(b: *std.Build, gc: *std.Build.Step.Compile, test_step: *std.Build.Step, flags: std.ArrayList([]const u8), testname: []const u8, filename: []const u8) void {
     addTestExt(b, gc, test_step, flags, testname, filename, .{});
 }
 
-fn addTestExt(b: *std.Build, gc: *std.Build.Step.Compile, test_step: *std.Build.Step, flags: std.ArrayListUnmanaged([]const u8), testname: []const u8, filename: []const u8, ext_args: struct {
+fn addTestExt(b: *std.Build, gc: *std.Build.Step.Compile, test_step: *std.Build.Step, flags: std.ArrayList([]const u8), testname: []const u8, filename: []const u8, ext_args: struct {
     filename2: ?[]const u8 = null,
     rc_filename: ?[]const u8 = null,
     lib2: ?*std.Build.Step.Compile = null,
@@ -690,10 +673,14 @@ fn addTestExt(b: *std.Build, gc: *std.Build.Step.Compile, test_step: *std.Build.
         test_exe.root_module.linkLibrary(ext_args.lib2.?);
     }
     if (ext_args.sysLibName != null) {
-        test_exe.root_module.linkSystemLibrary(ext_args.sysLibName.?, .{});
+        test_exe.root_module.linkSystemLibrary(ext_args.sysLibName.?, .{
+            .use_pkg_config = .no,
+        });
     }
     if (ext_args.sysLibName2 != null) {
-        test_exe.root_module.linkSystemLibrary(ext_args.sysLibName2.?, .{});
+        test_exe.root_module.linkSystemLibrary(ext_args.sysLibName2.?, .{
+            .use_pkg_config = .no,
+        });
     }
     const run_test_exe = b.addRunArtifact(test_exe);
     run_test_exe.setEnvironmentVariable("GC_PROMPT_DISABLED", "1");

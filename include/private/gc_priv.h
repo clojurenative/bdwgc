@@ -3,7 +3,7 @@
  * Copyright (c) 1991-1994 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 1996-1999 by Silicon Graphics.  All rights reserved.
  * Copyright (c) 1999-2004 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -230,6 +230,8 @@ EXTERN_C_END
 #  elif GC_CLANG_PREREQ(3, 8)
 #    define GC_ATTR_NO_SANITIZE_ADDR \
       __attribute__((__no_sanitize__("address")))
+#  elif defined(_MSC_VER)
+#    define GC_ATTR_NO_SANITIZE_ADDR __declspec(no_sanitize_address)
 #  else
 #    define GC_ATTR_NO_SANITIZE_ADDR __attribute__((__no_sanitize_address__))
 #  endif
@@ -286,7 +288,7 @@ EXTERN_C_END
 #ifndef GC_ATTR_NOINLINE
 #  if GC_GNUC_PREREQ(4, 0)
 #    define GC_ATTR_NOINLINE __attribute__((__noinline__))
-#  elif _MSC_VER >= 1400
+#  elif defined(_MSC_VER) && _MSC_VER >= 1400
 #    define GC_ATTR_NOINLINE __declspec(noinline)
 #  else
 #    define GC_ATTR_NOINLINE /*< empty */
@@ -454,7 +456,14 @@ GC_INNER void GC_finalize(void);
 #  ifndef GC_TOGGLE_REFS_NOT_NEEDED
 /* Process the "toggle-refs" before GC starts. */
 GC_INNER void GC_process_togglerefs(void);
+
+/*
+ * Mark the objects reachable from the collector internal structures only
+ * (i.e. the toggle-ref array which is not scanned by the roots-pushing code).
+ */
+GC_INNER void GC_mark_togglerefs(void);
 #  endif
+
 #  ifndef SMALL_CONFIG
 GC_INNER void GC_print_finalization_stats(void);
 #  endif
@@ -594,7 +603,7 @@ EXTERN_C_END
 #      define NS_FRAC_TIME_DIFF(a, b) \
         ((unsigned long)(((a) - (b)) % 1000000UL))
 #    else
-#      if defined(GC_WINNT) && (_WIN32_WINNT >= 0x0600)
+#      if defined(GC_WINNT) && defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0600
 #        define CLOCK_TYPE ULONGLONG
 #        define GET_TIME(x) (void)(x = GetTickCount64())
 #      else
@@ -759,7 +768,7 @@ GC_INNER void GC_win32_dll_resume_all_threads(void);
 #ifdef SMALL_CONFIG
 #  define GC_on_abort(msg) (void)0 /*< be silent on abort */
 #else
-GC_API_PRIV GC_abort_func GC_on_abort;
+GC_API_PRIV GC_VAR_ATTR GC_abort_func GC_on_abort;
 #endif
 
 #if defined(CPPCHECK)
@@ -865,7 +874,7 @@ GC_API_PRIV GC_abort_func GC_on_abort;
  */
 #define WARN(msg, arg) \
   GC_current_warn_proc("GC Warning: " msg, (GC_uintptr_t)(arg))
-GC_EXTERN GC_warn_proc GC_current_warn_proc;
+GC_EXTERN GC_VAR_ATTR GC_warn_proc GC_current_warn_proc;
 
 /*
  * Print format type macro for decimal `GC_signed_word` value passed to
@@ -974,7 +983,7 @@ EXTERN_C_END
  * This now defaults to the (older) names without `__`, thus hopefully
  * not breaking any existing `Makefile.direct` builds.
  */
-#  if __DARWIN_UNIX03
+#  if defined(__DARWIN_UNIX03) && __DARWIN_UNIX03
 #    define THREAD_FLD_NAME(x) __##x
 #  else
 #    define THREAD_FLD_NAME(x) x
@@ -1000,7 +1009,7 @@ EXTERN_C_END
 #  include <mach/mach.h> /*< for `mach_port_t`, at least */
 #endif
 
-#if __STDC_VERSION__ >= 201112L
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 #  include <assert.h> /*< for `static_assert` */
 #endif
 
@@ -1039,9 +1048,9 @@ EXTERN_C_BEGIN
 /* Size parameters. */
 
 /*
- * Heap block size, in bytes.  Should be a power of two.
- * Incremental collection with `MPROTECT_VDB` currently requires the
- * page size to be a multiple of `HBLKSIZE`.  Since most modern
+ * Heap block size, in bytes.  Should be a power of two.  The incremental
+ * collection mode with `MPROTECT_VDB` or `UFFDWP_VDB` currently requires
+ * the page size to be a multiple of `HBLKSIZE`.  Since most modern
  * architectures support variable page sizes down to 4 KB, and i686 and
  * x86_64 are generally 4 KB, we now default to 4 KB, except for:
  *   - Alpha, Sunway: 8 KB pages by default;
@@ -1240,6 +1249,11 @@ typedef unsigned short hb_map_entry_t;
 #  endif
 #endif /* !MARK_BIT_PER_OBJ */
 
+typedef union valid_ds_bitmap_u {
+  word marks[MARK_BITS_PER_HBLK / CPP_WORDSZ];
+  union valid_ds_bitmap_u *next; /*< used for chaining in the pool */
+} valid_ds_bitmap_t;
+
 struct hblkhdr {
   /*
    * Link field for `hblk` free list and for lists of chunks waiting to
@@ -1323,6 +1337,17 @@ struct hblkhdr {
    */
   hb_map_entry_t *hb_map;
 #endif
+
+  /*
+   * A bitmap which is used to skip free-list objects during marking when
+   * the block has a negative `GC_DS_PER_OBJECT` descriptor (with an offset
+   * larger than a pointer size).  The `i`-th bit is set to 1 when the
+   * indirect descriptor pointer of the object starting at granule `i` (or
+   * object `i` if `MARK_BIT_PER_OBJ`) is guaranteed to be valid or `NULL`.
+   * The bitmap is allocated on demand.  Should be accessed with the
+   * allocator lock held (or with the world stopped).
+   */
+  valid_ds_bitmap_t *hb_valid_ds_bitmap;
 
 #ifdef PARALLEL_MARK
   /*
@@ -1471,6 +1496,44 @@ struct roots {
 #    define MAX_HEAP_SECTS 512 /*< roughly 4 GB */
 #  endif
 #endif /* !MAX_HEAP_SECTS */
+
+/*
+ * Get heap memory from the OS.
+ * Note that `sbrk`-like allocation is preferred, since it usually
+ * makes it possible to merge consecutively allocated chunks.
+ * It also avoids unintended recursion with `REDIRECT_MALLOC` macro
+ * defined.  `GET_MEM()` argument should be of `size_t` type and
+ * have no side-effect.  `GET_MEM()` returns `HBLKSIZE`-aligned chunk
+ * (`NULL` means a failure).  In case of `MMAP_SUPPORTED`, the argument
+ * must also be a multiple of a physical page size.
+ * `GET_MEM` is currently not assumed to retrieve zero-filled space.
+ */
+/* TODO: Take advantage of `GET_MEM()` returning a zero-filled space. */
+#if defined(ANY_MSWIN) || defined(MSWIN_XBOX1) || defined(OS2)
+GC_INNER void *GC_get_mem(size_t lb);
+#  define GET_MEM(lb) GC_get_mem(lb)
+#  if defined(CYGWIN) && !defined(USE_WINALLOC)
+#    define NEED_UNIX_GET_MEM
+#  endif
+#elif defined(DOS4GW) || defined(EMBOX) || defined(KOS) || defined(NEXT) \
+    || defined(NONSTOP) || defined(RTEMS) || defined(__CC_ARM)           \
+    || (defined(CSKY) && defined(NOSYS))                                 \
+    || (defined(SOLARIS) && !defined(USE_MMAP))
+/* TODO: Use `page_alloc()` directly on Embox. */
+#  if defined(REDIRECT_MALLOC) && !defined(CPPCHECK)
+#    error Malloc redirection is unsupported
+#  endif
+#  if defined(MMAP_SUPPORTED) && !defined(CPPCHECK)
+#    error Incorrect definition of MMAP_SUPPORTED
+#  endif
+#  define GET_MEM(lb)                                                        \
+    ((void *)PTR_ALIGN_UP((ptr_t)calloc(1, SIZET_SAT_ADD(lb, HBLKSIZE - 1)), \
+                          HBLKSIZE))
+#elif !defined(GET_MEM)
+GC_INNER void *GC_unix_get_mem(size_t lb);
+#  define GET_MEM(lb) GC_unix_get_mem(lb)
+#  define NEED_UNIX_GET_MEM
+#endif
 
 #ifdef GWW_VDB
 /*
@@ -1723,6 +1786,9 @@ struct _GC_arrays {
 #define GC_hdr_free_list GC_arrays._hdr_free_list
   hdr *_hdr_free_list;
 
+#define GC_free_valid_ds_bitmap_pool GC_arrays._free_valid_ds_bitmap_pool
+  valid_ds_bitmap_t *_free_valid_ds_bitmap_pool;
+
 #define GC_scratch_end_addr GC_arrays._scratch_end_addr
   word _scratch_end_addr; /*< the end point of the current scratch area */
 
@@ -1734,6 +1800,18 @@ struct _GC_arrays {
    */
 #  define GC_scratch_last_end_addr GC_arrays._scratch_last_end_addr
   word _scratch_last_end_addr;
+#endif
+
+#if defined(NEED_UNIX_GET_MEM) && defined(MMAP_SUPPORTED) \
+    && !defined(MSWIN_XBOX1)
+  /*
+   * An address hint for `mmap()` to get adjacent memory regions from OS,
+   * when possible.  Note: it is essential for CHERI to have only address part
+   * without metadata (thus the field is of `word` type intentionally),
+   * otherwise `mmap()` fails setting `errno` to `EPROT`.
+   */
+#  define GC_unix_mmap_last_addr GC_arrays._unix_mmap_last_addr
+  word _unix_mmap_last_addr;
 #endif
 
 #if defined(GC_ASSERTIONS) || defined(MAKE_BACK_GRAPH) \
@@ -1774,9 +1852,9 @@ struct _GC_arrays {
 #  define GC_bytes_allocd_at_reset GC_arrays._bytes_allocd_at_reset
   word _bytes_allocd_at_reset;
 
-  /* `GC_gc_no` value when we last did this. */
-#  define GC_stack_last_cleared GC_arrays._stack_last_cleared
-  word _stack_last_cleared;
+  /* `GC_gc_no` value when we last did this, plus one.  Zero initially. */
+#  define GC_stack_last_cleared_p1 GC_arrays._stack_last_cleared_p1
+  word _stack_last_cleared_p1;
 #endif
 
   /* The number of extra calls to `GC_mark_some` that we have made. */
@@ -1872,6 +1950,12 @@ struct _GC_arrays {
   int _pagemap_fd;
 #endif
 
+#ifdef UFFDWP_VDB
+  /* The number of heap sections already registered with `userfaultfd`. */
+#  define GC_uffdwp_registered_sects GC_arrays._uffdwp_registered_sects
+  size_t _uffdwp_registered_sects;
+#endif
+
 #if !defined(THREADS) && (defined(PROC_VDB) || defined(SOFT_VDB))
   /* `pid` used to compose `/proc` file names. */
 #  define GC_saved_proc_pid GC_arrays._saved_proc_pid
@@ -1895,7 +1979,8 @@ struct _GC_arrays {
   volatile AO_TS_t _allocate_lock;
 #  endif
 #  if !defined(HAVE_LOCKFREE_AO_OR) && defined(AO_HAVE_test_and_set_acquire) \
-      && (!defined(NO_MANUAL_VDB) || defined(MPROTECT_VDB))
+      && (!defined(NO_MANUAL_VDB) || defined(MPROTECT_VDB)                   \
+          || defined(UFFDWP_VDB))
 #    define NEED_FAULT_HANDLER_LOCK
 #    define GC_fault_handler_lock GC_arrays._fault_handler_lock
   volatile AO_TS_t _fault_handler_lock;
@@ -1991,17 +2076,15 @@ struct _GC_arrays {
 #endif
 
 #ifndef DONT_USE_ATEXIT
-#  ifdef SMALL_CONFIG
-#    define GC_skip_collect_atexit FALSE
+#  if defined(GC_NO_DEINIT) && defined(SMALL_CONFIG)
+#    define GC_allow_collect_atexit TRUE
 #  else
   /*
-   * A dedicated variable to avoid a garbage collection on abort.
-   * `GC_find_leak` cannot be used for this purpose as otherwise
-   * TSan finds a data race (between `GC_default_on_abort` and, e.g.,
-   * `GC_finish_collection`).
+   * A dedicated variable to avoid a garbage collection in certain cases
+   * (exit after `GC_deinit()` is called, abort with a message).
    */
-#    define GC_skip_collect_atexit GC_arrays._skip_collect_atexit
-  GC_bool _skip_collect_atexit;
+#    define GC_allow_collect_atexit GC_arrays._allow_collect_atexit
+  GC_bool _allow_collect_atexit;
 #  endif
 #endif
 
@@ -2033,6 +2116,23 @@ struct _GC_arrays {
   /* Indicate whether a full collection due to heap growth is needed. */
 #define GC_need_full_gc GC_arrays._need_full_gc
   GC_bool _need_full_gc;
+
+#ifdef ENABLE_DISCLAIM
+  /* Whether any kind with `ok_mark_unconditionally` set is ever registered. */
+#  define GC_has_mark_uncond_kinds GC_arrays._has_mark_uncond_kinds
+  GC_bool _has_mark_uncond_kinds;
+
+  /*
+   * Whether the unconditional-marking pass over the heap blocks (of the kinds
+   * with `ok_mark_unconditionally` set) has to be redone before rescan of
+   * the marked objects.  Set whenever the pushed content of the mark stack
+   * is discarded (e.g., upon mark stack overflow or a fault during marking);
+   * used by `GC_mark_some()` only if `GC_has_mark_uncond_kinds` is set;
+   * cleared when the pass is completed.
+   */
+#  define GC_uncond_rescan_needed GC_arrays._uncond_rescan_needed
+  GC_bool _uncond_rescan_needed;
+#endif
 
 #ifndef NO_CLOCK
   /*
@@ -2294,8 +2394,8 @@ struct _GC_arrays {
 #  ifdef BROKEN_EXCEPTION_HANDLING
 #    define GC_darwin_last_fault_addr GC_arrays._darwin_last_fault_addr
 #    define GC_darwin_fault_count GC_arrays._darwin_fault_count
-  static const char *_darwin_last_fault_addr;
-  static int _darwin_fault_count;
+  const char *_darwin_last_fault_addr;
+  int _darwin_fault_count;
 #  endif
 #endif
 
@@ -2358,6 +2458,24 @@ struct _GC_arrays {
 #  define GC_parent_pthread_self GC_arrays._parent_pthread_self
   pthread_t _parent_pthread_self;
 #endif
+
+  /*
+   * Object kind for typed objects with indirect (possibly extended)
+   * descriptors.
+   */
+#define GC_typed_explicit_kind GC_arrays._typed_explicit_kind
+  int _typed_explicit_kind;
+
+  /*
+   * Object kind for typed objects with complex descriptors and
+   * `GC_array_mark_proc`.
+   */
+#define GC_typed_array_kind GC_arrays._typed_array_kind
+  int _typed_array_kind;
+
+  /* Index of the typed explicit mark procedure. */
+#define GC_typed_mark_proc_index GC_arrays._typed_mark_proc_index
+  unsigned _typed_mark_proc_index;
 
   /* Points to array of extended descriptors. */
 #define GC_ext_descriptors GC_arrays._ext_descriptors
@@ -2434,6 +2552,16 @@ struct _GC_arrays {
   /* Time at which we stopped world.  Used only by `GC_timeout_stop_func()`. */
 #  define GC_start_time GC_arrays._start_time
   CLOCK_TYPE _start_time;
+#endif
+
+#ifdef USE_PERSISTENT_HDR_CACHE
+/*
+ * The marking header cache, shared by `GC_mark_from()` and by every mark
+ * procedure.  Living per heap instead of per call lets entries survive across
+ * calls, so a referent looked up by one call can still be a hit for the next.
+ */
+#  define GC_shared_hdr_cache GC_arrays._shared_hdr_cache
+  hdr_cache_entry _shared_hdr_cache[HDR_CACHE_SIZE];
 #endif
 
 #ifndef ANY_MSWIN
@@ -2618,7 +2746,7 @@ struct _GC_arrays {
 #endif
 };
 
-GC_API_PRIV struct _GC_arrays GC_arrays;
+GC_API_PRIV /* `GC_VAR_ATTR` */ struct _GC_arrays GC_arrays;
 #define beginGC_arrays ((ptr_t)(&GC_arrays))
 #define endGC_arrays (beginGC_arrays + sizeof(GC_arrays))
 
@@ -2632,7 +2760,7 @@ GC_API_PRIV struct _GC_arrays GC_arrays;
 #    define MAXOBJKINDS 16
 #  endif
 #endif
-GC_EXTERN struct obj_kind {
+GC_EXTERN /* `GC_VAR_ATTR` */ struct obj_kind {
   /*
    * Array of free-list headers for this kind of object.  Point either
    * to `GC_arrays` or to storage allocated with `GC_scratch_alloc()`.
@@ -2693,52 +2821,15 @@ GC_EXTERN struct obj_kind {
 #  define GC_N_KINDS_INITIAL_VALUE 3
 #endif
 
-GC_EXTERN unsigned GC_n_kinds;
+GC_EXTERN GC_VAR_ATTR unsigned GC_n_kinds;
 
 /* May mean the allocation granularity size, not page size. */
-GC_EXTERN size_t GC_page_size;
+GC_EXTERN GC_VAR_ATTR size_t GC_page_size;
 
 #ifdef REAL_PAGESIZE_NEEDED
-GC_EXTERN size_t GC_real_page_size;
+GC_EXTERN GC_VAR_ATTR size_t GC_real_page_size;
 #else
 #  define GC_real_page_size GC_page_size
-#endif
-
-/*
- * Get heap memory from the OS.
- * Note that `sbrk`-like allocation is preferred, since it usually
- * makes it possible to merge consecutively allocated chunks.
- * It also avoids unintended recursion with `REDIRECT_MALLOC` macro
- * defined.  `GET_MEM()` argument should be of `size_t` type and
- * have no side-effect.  `GET_MEM()` returns `HBLKSIZE`-aligned chunk
- * (`NULL` means a failure).  In case of `MMAP_SUPPORTED`, the argument
- * must also be a multiple of a physical page size.
- * `GET_MEM` is currently not assumed to retrieve zero-filled space.
- */
-/* TODO: Take advantage of `GET_MEM()` returning a zero-filled space. */
-#if defined(ANY_MSWIN) || defined(MSWIN_XBOX1) || defined(OS2)
-GC_INNER void *GC_get_mem(size_t lb);
-#  define GET_MEM(lb) GC_get_mem(lb)
-#  if defined(CYGWIN) && !defined(USE_WINALLOC)
-#    define NEED_UNIX_GET_MEM
-#  endif
-#elif defined(DOS4GW) || defined(EMBOX) || defined(KOS) || defined(NEXT) \
-    || defined(NONSTOP) || defined(RTEMS) || defined(__CC_ARM)           \
-    || (defined(SOLARIS) && !defined(USE_MMAP))
-/* TODO: Use `page_alloc()` directly on Embox. */
-#  if defined(REDIRECT_MALLOC) && !defined(CPPCHECK)
-#    error Malloc redirection is unsupported
-#  endif
-#  if defined(MMAP_SUPPORTED) && !defined(CPPCHECK)
-#    error Incorrect definition of MMAP_SUPPORTED
-#  endif
-#  define GET_MEM(lb)                                                        \
-    ((void *)PTR_ALIGN_UP((ptr_t)calloc(1, SIZET_SAT_ADD(lb, HBLKSIZE - 1)), \
-                          HBLKSIZE))
-#elif !defined(GET_MEM)
-GC_INNER void *GC_unix_get_mem(size_t lb);
-#  define GET_MEM(lb) GC_unix_get_mem(lb)
-#  define NEED_UNIX_GET_MEM
 #endif
 
 /*
@@ -2759,7 +2850,7 @@ GC_INNER void *GC_unix_get_mem(size_t lb);
 #endif
 
 #ifdef ANY_MSWIN
-GC_EXTERN SYSTEM_INFO GC_sysinfo;
+GC_EXTERN GC_VAR_ATTR SYSTEM_INFO GC_sysinfo;
 
 /*
  * Is `p` the start of either the `malloc` heap, or of one of the collector
@@ -2770,8 +2861,8 @@ GC_INNER GC_bool GC_is_heap_base(const void *p);
 
 #ifdef GC_GCJ_SUPPORT
 /* Note: `GC_hblkfreelist` and `GC_free_bytes` remain visible to GNU `gcj`. */
-extern struct hblk *GC_hblkfreelist[];
-extern word GC_free_bytes[];
+extern GC_VAR_ATTR struct hblk *GC_hblkfreelist[];
+extern GC_VAR_ATTR word GC_free_bytes[];
 #endif
 
 /* This is used by `GC_do_blocking()`. */
@@ -2793,7 +2884,7 @@ GC_push_all_stack_sections(ptr_t lo, ptr_t hi,
  * The total size, in bytes, of all stacks.
  * Updated on every `GC_push_all_stacks()` call.
  */
-GC_EXTERN word GC_total_stacksize;
+GC_EXTERN GC_VAR_ATTR word GC_total_stacksize;
 #endif
 
 #ifdef IA64
@@ -2843,6 +2934,42 @@ GC_INNER void GC_push_all_register_sections(
            &= ~((word)1 << modWORDSZ(n)))
 #endif /* !USE_MARK_BYTES */
 
+/* The access macros for the object "valid descriptor" bitmap. */
+#define hdr_valid_ds_mark(bitmap, n) \
+  (((bitmap)->marks[divWORDSZ(n)] >> modWORDSZ(n)) & (word)1)
+#define hdr_set_valid_ds_mark(hhdr, n)                              \
+  (void)((hhdr)->hb_valid_ds_bitmap->marks[divWORDSZ(n)] |= (word)1 \
+                                                            << modWORDSZ(n))
+#define hdr_clear_valid_ds_mark(hhdr, n)                 \
+  (void)((hhdr)->hb_valid_ds_bitmap->marks[divWORDSZ(n)] \
+         &= ~((word)1 << modWORDSZ(n)))
+
+/*
+ * Set the "valid descriptor" mark for the given small object.  Called with
+ * the allocator lock held.  Assumes the corresponding `hb_valid_ds_bitmap`
+ * field is allocated.
+ */
+GC_INNER void GC_set_valid_ds_mark_obj(const void *);
+
+/*
+ * Allocate `hb_valid_ds_bitmap` for the given `hhdr`.  Called with the
+ * allocator lock held.  Return `FALSE` on failure.
+ */
+GC_INNER GC_bool GC_alloc_valid_ds_bitmap(hdr *hhdr);
+
+/* Move `hb_valid_ds_bitmap` entry to the pool for future reuse. */
+GC_INNER void GC_free_valid_ds_bitmap(hdr *hhdr);
+
+/*
+ * Is this a negative descriptor with an offset larger than a pointer size?
+ * (A valid negative `GC_DS_PER_OBJECT` descriptor is the only kind that has
+ * a negative numeric value, so a single signed comparison suffices to
+ * identify those with an offset larger than a pointer size.)
+ */
+#define IS_INDIR_PER_OBJ_DESCR(d) \
+  ((GC_signed_word)(d)            \
+   <= -(int)sizeof(ptr_t) - (GC_INDIR_PER_OBJ_BIAS - GC_DS_PER_OBJECT + 1))
+
 #ifdef MARK_BIT_PER_OBJ
 /*
  * Get the mark bit index corresponding to the given byte offset and
@@ -2851,12 +2978,12 @@ GC_INNER void GC_push_all_register_sections(
 #  define MARK_BIT_NO(offset, sz) ((offset) / (sz))
 
 /* Spacing between useful mark bits. */
-#  define MARK_BIT_OFFSET(sz) 1
+#  define MARK_BIT_OFFSET(sz) ((void)(sz), 1U)
 
 /* Position of final, always set, mark bit. */
 #  define FINAL_MARK_BIT(sz) ((sz) > MAXOBJBYTES ? 1 : HBLK_OBJS(sz))
 #else
-#  define MARK_BIT_NO(offset, sz) BYTES_TO_GRANULES(offset)
+#  define MARK_BIT_NO(offset, sz) ((void)(sz), BYTES_TO_GRANULES(offset))
 #  define MARK_BIT_OFFSET(sz) BYTES_TO_GRANULES(sz)
 #  define FINAL_MARK_BIT(sz)                 \
     ((sz) > MAXOBJBYTES ? MARK_BITS_PER_HBLK \
@@ -2866,7 +2993,7 @@ GC_INNER void GC_push_all_register_sections(
 /* Important internal collector routines. */
 
 /* Return the current stack pointer, approximately. */
-GC_INNER ptr_t GC_approx_sp(void);
+GC_ATTR_NOINLINE GC_INNER ptr_t GC_approx_sp(void);
 
 /*
  * Same as `GC_approx_sp` but a macro.  `sp` should be a local variable
@@ -2880,7 +3007,7 @@ GC_INNER ptr_t GC_approx_sp(void);
  *   - a crash in SystemZTargetLowering of libLLVM-3.8 (s390).
  */
 #  define STORE_APPROX_SP_TO(sp) (void)(sp = (ptr_t)(&sp))
-#elif (__GNUC__ >= 4 /* `GC_GNUC_PREREQ(4, 0)` */) \
+#elif defined(__GNUC__) && __GNUC__ >= 4 /*< `GC_GNUC_PREREQ(4, 0)` */ \
     && !defined(STACK_NOT_SCANNED)
 /* TODO: Use `GC_GNUC_PREREQ` after fixing a bug in cppcheck. */
 /* Note: l-value is passed instead of pointer to `sp` (because of cppcheck). */
@@ -2913,18 +3040,29 @@ GC_INNER struct hblk *GC_prev_block(const struct hblk *h);
 GC_INNER void GC_mark_init(void);
 
 /*
+ * Remove the pending mark stack scans of [`b`, `e`) address range (e.g., to
+ * be called before the storage in the range could be reused or deallocated).
+ * Assumes the allocator lock is held.  Does nothing if the mark stack is
+ * empty.
+ */
+GC_INNER void GC_mark_stack_remove_range(ptr_t b, ptr_t e);
+
+/*
  * Clear mark bits in all allocated heap blocks (i.e. for all heap objects).
- * This invalidates the marker invariant, and sets `GC_mark_state` to
- * reflect this.  (This implicitly starts marking to reestablish the
- * invariant.)
+ * This invalidates the marker invariant (including the mark stack), and
+ * sets `GC_mark_state` to reflect this.  (This implicitly starts marking
+ * to reestablish the invariant.)
  */
 GC_INNER void GC_clear_marks(void);
 
 /*
- * Tell the marker that marked objects may point to unmarked ones, and
- * roots may point to unmarked objects.  Reset mark stack.
+ * Tell the marker that marked objects may point to unmarked ones, and roots
+ * may point to unmarked objects.  Switch the mark phase to `MS_INVALID` and
+ * reset the mark stack (drop all its entries) and restart the heap scan.
+ * Also, if `ENABLE_DISCLAIM` is defined, request the unconditional-marking
+ * pass to be redone before the rescan of the marked objects.
  */
-GC_INNER void GC_invalidate_mark_state(void);
+GC_INNER void GC_invalidate_mark_stack(void);
 
 /*
  * Perform a small amount of marking.  We try to touch roughly a page
@@ -2984,6 +3122,7 @@ GC_INNER void GC_push_conditional_static(void *b, void *t, GC_bool all);
  * `GC_mark_local` does not handle memory protection faults yet.
  * So, the static data regions are scanned immediately by `GC_push_roots`.
  */
+GC_ATTR_NO_SANITIZE_ADDR_DECL
 GC_INNER void GC_push_conditional_eager(void *bottom, void *top, GC_bool all);
 #endif
 
@@ -3012,7 +3151,7 @@ GC_INNER void GC_push_roots(GC_bool all, ptr_t cold_gc_frame);
  * original function.  Remains externally visible as used by some
  * well-known 3rd-party software (e.g., ECL) currently.
  */
-GC_API_PRIV GC_push_other_roots_proc GC_push_other_roots;
+GC_API_PRIV GC_VAR_ATTR GC_push_other_roots_proc GC_push_other_roots;
 
 #ifdef THREADS
 GC_INNER void GC_push_thread_structures(void);
@@ -3024,7 +3163,7 @@ GC_INNER void GC_push_reclaim_structures(void);
  * A pointer set to `GC_push_typed_structures_proc` lazily so that we can
  * avoid linking in the typed allocation support if the latter is unused.
  */
-GC_EXTERN void (*GC_push_typed_structures)(void);
+GC_EXTERN GC_VAR_ATTR void (*GC_push_typed_structures)(void);
 
 typedef void (*GC_with_callee_saves_func)(ptr_t arg, void *context);
 
@@ -3035,6 +3174,7 @@ typedef void (*GC_with_callee_saves_func)(ptr_t arg, void *context);
  * called with or w/o the allocator lock held; could be called from a signal
  * handler as well.
  */
+GC_ATTR_NO_SANITIZE_ADDR_DECL
 GC_INNER void GC_with_callee_saves_pushed(GC_with_callee_saves_func fn,
                                           ptr_t arg);
 
@@ -3216,8 +3356,10 @@ GC_INNER void GC_clear_hdr_marks(hdr *hhdr);
 /* Set all mark bits in the header.  Used for uncollectible blocks. */
 GC_INNER void GC_set_hdr_marks(hdr *hhdr);
 
+#if !defined(NO_FIND_LEAK) || defined(THREAD_LOCAL_ALLOC)
 /* Set all mark bits associated with a free list. */
 GC_INNER void GC_set_fl_marks(ptr_t);
+#endif
 
 #if defined(GC_ASSERTIONS) && defined(THREAD_LOCAL_ALLOC)
 /*
@@ -3324,7 +3466,7 @@ void GC_add_trace_entry(const char *caller_fn_name, ptr_t arg1, ptr_t arg2);
  * The interval between unsuppressed warnings about repeated allocation
  * of a very large block.
  */
-GC_EXTERN long GC_large_alloc_warn_interval;
+GC_EXTERN GC_VAR_ATTR long GC_large_alloc_warn_interval;
 
 /* Initialize the black listing mechanism. */
 GC_INNER void GC_bl_init(void);
@@ -3409,10 +3551,10 @@ GC_INNER void GC_new_hblk(size_t lg, int kind);
  * Build a free list for objects of size `lg` (in granules) inside heap
  * block `h`.  Clear objects inside `h` if `clear` argument is set.
  * Add `list` to the end of the free list we build.  Return the new
- * free list.  Normally called by `GC_new_hblk()`, but this could also
- * be called without the allocator lock, if we ensure that there is no
- * concurrent collection which might reclaim objects that we have not
- * yet allocated.
+ * free list; the objects are in ascending address order.  Normally called
+ * by `GC_new_hblk()`, but this could also be called without the allocator
+ * lock, if we ensure that there is no concurrent collection which might
+ * reclaim objects that we have not yet allocated.
  */
 GC_INNER ptr_t GC_build_fl(struct hblk *h, ptr_t list, size_t lg,
                            GC_bool clear);
@@ -3529,15 +3671,25 @@ GC_INNER void *GC_generic_malloc_aligned(size_t lb, int kind, unsigned flags,
  */
 GC_INNER void *GC_generic_malloc_inner(size_t lb, int kind, unsigned flags);
 
+struct collect_expand_retry_s {
+  word prev_gc_no;
+  word prev_heapsize;
+#ifdef USE_MUNMAP
+  word prev_unmapped;
+#endif
+  int total_cnt; /*< total number of attempts */
+  int stuck_cnt; /*< number of subsequent attempts with no progress */
+};
+
 /*
  * Collect or expand heap in an attempt make the indicated number of
  * free blocks available.  Should be called until the blocks are
- * available (setting `retry` value to `TRUE` unless this is the first
- * call in a loop) or until it fails by returning `FALSE`.  The `flags`
- * argument should be `IGNORE_OFF_PAGE` or 0.
+ * available or until it fails by returning `FALSE`.  The `flags` argument
+ * should be either `IGNORE_OFF_PAGE` or 0.  `*p_retry` should be cleared
+ * before the first call in a loop.
  */
 GC_INNER GC_bool GC_collect_or_expand(word needed_blocks, unsigned flags,
-                                      GC_bool retry);
+                                      struct collect_expand_retry_s *p_retry);
 
 /*
  * Make the indicated object free list nonempty, and return its head (the
@@ -3567,7 +3719,7 @@ GC_INNER ptr_t GC_allocobj(size_t lg, int kind);
  * equal to the given value.  This might be handy during debugging.
  * Note: this variable is visible outside for debugging purpose.
  */
-extern size_t GC_dbg_collect_at_malloc_min_lb;
+extern GC_VAR_ATTR size_t GC_dbg_collect_at_malloc_min_lb;
 
 #  define GC_DBG_COLLECT_AT_MALLOC(lb) \
     (void)((lb) >= GC_dbg_collect_at_malloc_min_lb ? (GC_gcollect(), 0) : 0)
@@ -3577,7 +3729,7 @@ extern size_t GC_dbg_collect_at_malloc_min_lb;
 
 /* Allocation routines that bypass the thread-local cache. */
 
-#if defined(THREAD_LOCAL_ALLOC) && defined(GC_GCJ_SUPPORT)
+#ifdef THREAD_GCJ_FREELISTS
 /*
  * Allocate an object, clear it, and store the pointer to the type
  * structure ("vtable" in `gcj`).  This adds a byte at the end of the
@@ -3631,17 +3783,17 @@ GC_INNER void GC_print_all_errors(void);
  * Check that all objects in the heap with debugging info are intact.
  * Add any that are not to `GC_smashed` list.
  */
-GC_EXTERN void (*GC_check_heap)(void);
+GC_EXTERN GC_VAR_ATTR void (*GC_check_heap)(void);
 
 /* Print `GC_smashed` list if it is not empty.  Then clear the list. */
-GC_EXTERN void (*GC_print_all_smashed)(void);
+GC_EXTERN GC_VAR_ATTR void (*GC_print_all_smashed)(void);
 #endif
 
 /*
  * If possible, print (using `GC_err_printf()`) a more detailed
  * description (terminated with "\n") of the object referred to by `p`.
  */
-GC_EXTERN void (*GC_print_heap_obj)(ptr_t p);
+GC_EXTERN GC_VAR_ATTR void (*GC_print_heap_obj)(ptr_t p);
 
 GC_INNER void GC_default_print_heap_obj_proc(ptr_t p);
 
@@ -3662,7 +3814,7 @@ void GC_print_address_map(void);
  * Do not immediately deallocate object on `free()` in the find-leak mode,
  * just mark it as freed (and deallocate it after collection).
  */
-GC_EXTERN GC_bool GC_findleak_delay_free;
+GC_EXTERN GC_VAR_ATTR GC_bool GC_findleak_delay_free;
 #  endif
 #endif /* !NO_FIND_LEAK */
 
@@ -3688,7 +3840,7 @@ GC_EXTERN GC_bool GC_findleak_delay_free;
  * Value of 1 generates basic collector log; `VERBOSE` generates additional
  * messages.
  */
-GC_EXTERN int GC_print_stats;
+GC_EXTERN GC_VAR_ATTR int GC_print_stats;
 #else /* SMALL_CONFIG */
 /*
  * Defined as a macro to aid the compiler to remove the relevant message
@@ -3700,7 +3852,7 @@ GC_EXTERN int GC_print_stats;
 
 #ifdef KEEP_BACK_PTRS
 /* Number of random backtraces to generate for each collection. */
-GC_EXTERN long GC_backtraces;
+GC_EXTERN GC_VAR_ATTR long GC_backtraces;
 #endif
 
 /*
@@ -3727,7 +3879,7 @@ GC_rand_next(GC_RAND_STATE_T *pseed)
 #endif
 
 #ifdef MAKE_BACK_GRAPH
-GC_EXTERN GC_bool GC_print_back_height;
+GC_EXTERN GC_VAR_ATTR GC_bool GC_print_back_height;
 void GC_print_back_graph_stats(void);
 #endif
 
@@ -3827,7 +3979,7 @@ GC_INNER void GC_unmap_gap(ptr_t start1, size_t bytes1, ptr_t start2,
  *
  * Note: the value is examined by `GC_thr_init`.
  */
-GC_EXTERN int GC_handle_fork;
+GC_EXTERN GC_VAR_ATTR int GC_handle_fork;
 
 #  ifdef THREADS
 #    if defined(SOLARIS) && !defined(_STRICT_STDC)
@@ -3909,7 +4061,18 @@ GC_INNER GC_bool GC_is_vdb_for_static_roots(void);
 #  endif
 
 #  ifdef CAN_HANDLE_FORK
-#    if defined(PROC_VDB) || defined(SOFT_VDB) \
+#    ifdef UFFDWP_VDB
+/*
+ * Remove the write-protection of all registered heap pages and mark them
+ * as dirty.  This is needed to ensure the child process does not inherit
+ * write-protected page table entries.  Called with the allocator lock held,
+ * and no collection in progress.
+ */
+GC_INNER void GC_dirty_prepare_fork(void);
+#    else
+#      define GC_dirty_prepare_fork() (void)0
+#    endif
+#    if defined(PROC_VDB) || defined(SOFT_VDB) || defined(UFFDWP_VDB) \
         || (defined(MPROTECT_VDB) && defined(DARWIN) && defined(THREADS))
 /*
  * Update pid-specific resources (like `/proc` file descriptors) needed
@@ -3921,19 +4084,34 @@ GC_INNER void GC_dirty_update_child(void);
 #    endif
 #  endif /* CAN_HANDLE_FORK */
 
-#  if defined(MPROTECT_VDB) && defined(DARWIN)
+#  if defined(MPROTECT_VDB) && defined(DARWIN) || defined(UFFDWP_VDB)
 EXTERN_C_END
 #    include <pthread.h>
 EXTERN_C_BEGIN
 #    ifdef THREADS
-GC_INNER int GC_inner_pthread_create(pthread_t *t,
-                                     GC_PTHREAD_CREATE_CONST pthread_attr_t *a,
-                                     void *(*fn)(void *), void *arg);
+GC_INNER int GC_real_pthread_create(pthread_t *t,
+                                    GC_PTHREAD_CREATE_CONST pthread_attr_t *a,
+                                    void *(*fn)(void *), void *arg);
 #    else
-#      define GC_inner_pthread_create pthread_create
+#      define GC_real_pthread_create pthread_create
+#    endif
+#    ifndef NO_MARKER_SPECIAL_SIGMASK
+#      if defined(THREADS) && !defined(GC_NO_PTHREAD_SIGMASK)
+EXTERN_C_END
+#        include <signal.h> /*< for `sigset_t` */
+EXTERN_C_BEGIN
+GC_INNER int GC_real_pthread_sigmask(int how, const sigset_t *set,
+                                     sigset_t *old_set);
+#      else
+#        define GC_real_pthread_sigmask pthread_sigmask
+#      endif
 #    endif
 #  endif
 #endif /* !GC_DISABLE_INCREMENTAL */
+
+#if defined(HAVE_PTHREAD_SETNAME_NP_WITH_TID) && defined(UFFDWP_VDB)
+GC_INNER void GC_pthread_setname_np_checked(const char *name);
+#endif
 
 #if defined(COUNT_PROTECTED_REGIONS) && defined(MPROTECT_VDB)
 /*
@@ -4004,7 +4182,7 @@ GC_API_PRIV void GC_err_printf(const char *format, ...)
 GC_API_PRIV void GC_log_printf(const char *format, ...)
     GC_ATTR_FORMAT_PRINTF(1, 2);
 
-extern int GC_quiet; /*< visible outside currently */
+extern GC_VAR_ATTR int GC_quiet; /*< visible outside currently */
 
 #ifndef GC_ANDROID_LOG
 #  define GC_PRINT_STATS_FLAG (GC_print_stats != 0)
@@ -4064,13 +4242,13 @@ GC_INNER void GC_err_puts(const char *s);
 #define TO_KiB_UL(v) ((unsigned long)(((v) + ((1 << 9) - 1)) >> 10))
 
 #ifdef USE_MUNMAP
-GC_EXTERN unsigned GC_unmap_threshold; /*< defined in `alloc.c` file */
+GC_EXTERN GC_VAR_ATTR unsigned GC_unmap_threshold;
 
 /*
  * Force memory unmapping on every collection.  Has no effect on
  * implicitly-initiated collections.
  */
-GC_EXTERN GC_bool GC_force_unmap_on_gcollect;
+GC_EXTERN GC_VAR_ATTR GC_bool GC_force_unmap_on_gcollect;
 #endif
 
 #ifdef MSWIN32
@@ -4078,10 +4256,10 @@ GC_EXTERN GC_bool GC_force_unmap_on_gcollect;
 #    define GC_no_win32_dlls FALSE
 #    define GC_wnt TRUE
 #  else
-GC_EXTERN GC_bool GC_no_win32_dlls;
+GC_EXTERN GC_VAR_ATTR GC_bool GC_no_win32_dlls;
 
 /* Is this a Windows NT derivative (i.e. NT, Win2K, XP or later)? */
-GC_EXTERN GC_bool GC_wnt;
+GC_EXTERN GC_VAR_ATTR GC_bool GC_wnt;
 
 GC_INNER void GC_init_win32(void);
 #  endif
@@ -4161,18 +4339,26 @@ GC_EXTERN GC_bool GC_world_stopped; /*< defined in `alloc.c` file */
 GC_INNER void GC_mark_thread_local_free_lists(void);
 #endif
 
-#if defined(SOFT_VDB) && !defined(NO_LINUX_VER_RUNTIME_CHECK) \
+#if ((defined(SOFT_VDB) || defined(UFFDWP_VDB)) \
+     && !defined(NO_LINUX_VER_RUNTIME_CHECK))   \
     || (defined(GLIBC_2_19_TSX_BUG) && defined(GC_PTHREADS_PARAMARK))
 /* Parse string like `<major>[.<minor>[<tail>]]` and return `major` value. */
 GC_INNER int GC_parse_version(int *pminor, const char *pverstr);
 #endif
 
-#if defined(MPROTECT_VDB) && defined(GWW_VDB)
+#ifdef MPROTECT_VDB
+#  if defined(GWW_VDB) && defined(THREADS)
 /*
  * Returns `TRUE` if `GetWriteWatch()` is available.  May be called
  * repeatedly.  May be called with or without the allocator lock held.
  */
 GC_INNER GC_bool GC_gww_dirty_init(void);
+#  endif
+#  if (defined(THREADS) && !defined(NEED_FIXUP_POINTER) \
+       && !defined(NO_ALL_INTERIOR_POINTERS))           \
+      || (defined(DONT_PROTECT_PTRFREE) && !defined(UFFDWP_VDB))
+GC_INNER GC_bool GC_is_mprotect_vdb(void);
+#  endif
 #endif
 
 #if defined(CHECKSUMS) || defined(PROC_VDB)
@@ -4307,7 +4493,7 @@ GC_INNER GC_bool GC_started_thread_while_stopped(void);
 #if defined(MPROTECT_VDB) && defined(DARWIN) && defined(THREADS)
 GC_INNER void GC_mprotect_stop(void);
 GC_INNER void GC_mprotect_resume(void);
-#  ifndef GC_NO_THREADS_DISCOVERY
+#  ifdef DARWIN_PARSE_STACK
 GC_INNER void GC_darwin_register_self_mach_handler(void);
 #  endif
 #endif
@@ -4455,9 +4641,10 @@ GC_INNER word GC_compute_root_size(void);
 #endif
 
 /* Check a compile time assertion at compile time. */
-#if defined(_MSC_VER) && (_MSC_VER >= 1700)
+#if defined(_MSC_VER) && _MSC_VER >= 1700
 #  define GC_STATIC_ASSERT(e) static_assert(e, "static assertion failed: " #e)
-#elif defined(static_assert) && (__STDC_VERSION__ >= 201112L)
+#elif defined(static_assert) && defined(__STDC_VERSION__) \
+    && __STDC_VERSION__ >= 201112L
 #  define GC_STATIC_ASSERT(e)                                               \
     do { /* placed in `do`-`while` for proper formatting by clang-format */ \
       static_assert(e, #e);                                                 \
@@ -4509,7 +4696,7 @@ GC_INNER word GC_compute_root_size(void);
 unsigned GC_n_set_marks(const hdr *);
 
 /* A flag to generate regular debugging dumps. */
-GC_EXTERN GC_bool GC_dump_regularly;
+GC_EXTERN GC_VAR_ATTR GC_bool GC_dump_regularly;
 
 #  define COND_DUMP                    \
     if (UNLIKELY(GC_dump_regularly)) { \
@@ -4682,10 +4869,27 @@ void *GC_find_limit(void *p, int up);
 #  endif
 #endif
 
+#if defined(WRAP_MARK_SOME) \
+    && (defined(MSWIN32) || defined(MSWINCE) || !defined(NO_SEH_AVAILABLE))
+#  ifdef THREADS
+/*
+ * `EXCEPTION_GUARD_PAGE` might be raised when the marker reads a guard page
+ * of a suspended thread which was frozen while growing its stack; note that
+ * the guard flag of the page is cleared at the exception delivery, so the
+ * restarted collection can read that page without any fault.
+ */
+#    define IS_WRAP_MARK_EXCEPTION(ec) \
+      ((ec) == EXCEPTION_ACCESS_VIOLATION || (ec) == EXCEPTION_GUARD_PAGE)
+#  else
+#    define IS_WRAP_MARK_EXCEPTION(ec) ((ec) == EXCEPTION_ACCESS_VIOLATION)
+#  endif
+#endif
+
 #if defined(NEED_FIND_LIMIT)                                 \
     || (defined(UNIX_LIKE) && !defined(NO_DEBUGGING))        \
     || (defined(USE_PROC_FOR_LIBRARIES) && defined(THREADS)) \
-    || (defined(WRAP_MARK_SOME) && defined(NO_SEH_AVAILABLE))
+    || (defined(WRAP_MARK_SOME) && defined(NO_SEH_AVAILABLE) \
+        && !defined(MSWIN32))
 typedef void (*GC_fault_handler_t)(int);
 GC_INNER void GC_set_and_save_fault_handler(GC_fault_handler_t);
 #endif
@@ -4693,7 +4897,7 @@ GC_INNER void GC_set_and_save_fault_handler(GC_fault_handler_t);
 #if defined(NEED_FIND_LIMIT)                                 \
     || (defined(USE_PROC_FOR_LIBRARIES) && defined(THREADS)) \
     || (defined(WRAP_MARK_SOME) && defined(NO_SEH_AVAILABLE))
-GC_EXTERN JMP_BUF GC_jmp_buf;
+GC_EXTERN GC_VAR_ATTR JMP_BUF GC_jmp_buf;
 
 /*
  * Set up a handler for address faults which will `longjmp`
@@ -4704,6 +4908,23 @@ GC_INNER void GC_setup_temporary_fault_handler(void);
 /* Undo the effect of `GC_setup_temporary_fault_handler`. */
 GC_INNER void GC_reset_fault_handler(void);
 #endif /* NEED_FIND_LIMIT || USE_PROC_FOR_LIBRARIES || WRAP_MARK_SOME */
+
+#if defined(MSWIN32) && defined(NO_SEH_AVAILABLE) && defined(WRAP_MARK_SOME)
+/*
+ * VEH registration may acquire OS locks, so callers of `GC_mark_some()`
+ * should register it before stopping the world (when applicable).
+ * Inside `GC_mark_some()`, only the faulting-thread flag is updated.
+ */
+GC_INNER void GC_setup_fault_handler_per_gc(void);
+/*
+ * Unregister VEH after the last `GC_mark_some()` call (after the world is
+ * restarted, if it was stopped).
+ */
+GC_INNER void GC_reset_fault_handler_per_gc(void);
+#else
+#  define GC_setup_fault_handler_per_gc() (void)0
+#  define GC_reset_fault_handler_per_gc() (void)0
+#endif
 
 /* Some convenience macros for cancellation support. */
 #ifdef CANCEL_SAFE

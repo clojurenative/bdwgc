@@ -22,8 +22,10 @@
  *   - enable more compiler optimizations.
  *
  * Tip: to get the highest level of compiler optimizations, the typical
- * compiler options to use (assuming gcc) are:
- * `-O3 -march=native -fprofile-generate`
+ * compiler options to use (assuming gcc) are: first
+ * `-O3 -march=native -fprofile-generate` to instrument the build,
+ * then run a representative workload, and finally rebuild with
+ * `-O3 -march=native -fprofile-use`.
  *
  * Warning: gcc for Linux (for C++ clients only): use `-fexceptions` both for
  * the collector library and the client as otherwise `GC_thread_exit_proc()`
@@ -85,8 +87,8 @@
 #endif
 
 /*
- * Restore `pthreads` calls redirection (if altered in `pthread_stop_world.c`
- * or `pthread_support.c` file).  This is only useful if directly included
+ * Restore `pthreads` call redirection (if altered in `pthread_stop_world.c`
+ * or `pthread_support.c` files).  This is only useful if directly included
  * from client code (instead of linking with `gc.o` file).
  */
 #if !defined(GC_NO_THREAD_REDIRECTS) && defined(GC_PTHREADS)
@@ -94,4 +96,4 @@
 #  include "gc/gc_pthread_redirects.h"
 #endif
 
-/* Note: the files from `extra` folder are not included. */
+/* Note: the files from the `extra` folder are not included. */

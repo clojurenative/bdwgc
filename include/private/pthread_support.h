@@ -4,7 +4,7 @@
  * Copyright (c) 1998 by Fergus Henderson.  All rights reserved.
  * Copyright (c) 2000-2009 by Hewlett-Packard Development Company.
  * All rights reserved.
- * Copyright (c) 2009-2025 Ivan Maidanski
+ * Copyright (c) 2009-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -469,6 +469,13 @@ GC_EXTERN thread_id_t GC_main_thread_id;
 
 #    ifdef HAS_WIN32_THREADS_DISCOVERY
 /*
+ * Get the stack base of the current thread, register the thread in the
+ * collector as a detached one and initialize its thread-local free lists.
+ * Note: the allocator lock is not held if called from `GC_DllMain()`.
+ */
+GC_INNER void GC_register_my_detached_thread(void);
+
+/*
  * Search in `dll_thread_table` and return the `GC_thread[]` entity
  * corresponding to the given thread `id`.
  * May be called without a lock, but should be called in contexts in
@@ -476,6 +483,14 @@ GC_EXTERN thread_id_t GC_main_thread_id;
  * from the thread itself.
  */
 GC_INNER GC_thread GC_win32_dll_lookup_thread(thread_id_t id);
+
+#      ifdef THREAD_LOCAL_ALLOC
+/*
+ * Invoked from `GC_mark_thread_local_free_lists()` to explicitly mark `tlfs`
+ * field of `dll_thread_table[]`.
+ */
+GC_INNER void GC_mark_dll_thread_tlfs(void);
+#      endif
 #    endif
 
 #    ifdef MPROTECT_VDB
@@ -490,9 +505,22 @@ GC_INNER void GC_win32_unprotect_thread(GC_thread);
 #      define GC_win32_unprotect_thread(t) (void)(t)
 #    endif /* !MPROTECT_VDB */
 
+#    ifndef GC_DISABLE_INCREMENTAL
+/*
+ * Wait until no collection is in progress.  We hold the allocator lock and
+ * repeatedly release it in order to wait. We exit with the allocator lock
+ * held.
+ */
+GC_INNER void GC_wait_for_gc_completion(void);
+#    endif
+
 #  else
 #    define GC_win32_dll_threads FALSE
 #  endif /* !GC_WIN32_THREADS */
+
+#  ifdef GC_DISABLE_INCREMENTAL
+#    define GC_wait_for_gc_completion() (void)0
+#  endif
 
 #  ifdef GC_PTHREADS
 #    ifdef GC_WIN32_THREADS
@@ -517,15 +545,6 @@ GC_INNER GC_thread GC_lookup_by_pthread(pthread_t);
 GC_INNER GC_thread GC_lookup_thread(thread_id_t id);
 
 #  define GC_self_thread_inner() GC_lookup_thread(thread_id_self())
-
-/*
- * Wait until an in-progress collection has finished.
- * We hold the allocator lock and repeatedly release it in order to wait.
- * If `wait_for_all`, then we exit with the allocator lock held and
- * no collection is in progress; otherwise we just wait for the current
- * collection to finish.
- */
-GC_INNER void GC_wait_for_gc_completion(GC_bool wait_for_all);
 
 #  ifdef NACL
 GC_INNER void GC_nacl_initialize_gc_thread(GC_thread);
@@ -562,8 +581,8 @@ GC_INNER void GC_suspend_self_blocked(ptr_t thread_me, void *context);
 #      define GC_INNER_PTHRSTART GC_INNER
 #    endif
 
-GC_INNER_PTHRSTART void *GC_CALLBACK
-GC_pthread_start_inner(struct GC_stack_base *sb, void *arg);
+GC_INNER_PTHRSTART void *
+    GC_CALLBACK GC_pthread_start_inner(struct GC_stack_base *sb, void *arg);
 
 /*
  * Called from `GC_pthread_start_inner()`.  Defined in `pthread_support.c`
@@ -583,15 +602,13 @@ GC_start_rtn_prepare_thread(void *(**pstart)(void *), void **pstart_arg,
 GC_INNER_PTHRSTART void GC_thread_exit_proc(void *);
 #  endif /* GC_PTHREADS */
 
-#  ifdef DARWIN
-#    ifdef DARWIN_PARSE_STACK
+#  if defined(DARWIN) && defined(DARWIN_PARSE_STACK)
 GC_INNER ptr_t GC_FindTopOfStack(word);
-#    endif
-#    if defined(PARALLEL_MARK) && !defined(GC_NO_THREADS_DISCOVERY)
+#    ifdef PARALLEL_MARK
 /* Note: this is used only by `GC_suspend_thread_list()`. */
 GC_INNER GC_bool GC_is_mach_marker(thread_act_t);
 #    endif
-#  endif /* DARWIN */
+#  endif
 
 #  ifdef PTHREAD_STOP_WORLD_IMPL
 GC_INNER void GC_stop_init(void);

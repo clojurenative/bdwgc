@@ -2,7 +2,7 @@
  * Copyright 1988, 1989 Hans-J. Boehm, Alan J. Demers
  * Copyright (c) 1991-1995 by Xerox Corporation.  All rights reserved.
  * Copyright (c) 2005 Hewlett-Packard Development Company, L.P.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -56,7 +56,7 @@
 #    define GC_PREFETCH_FOR_WRITE(x) __builtin_prefetch((x), 1 /* write */)
 #  elif defined(_MSC_VER) && !defined(GC_NO_PREFETCH_FOR_WRITE)         \
       && (defined(_M_IX86) || defined(_M_X64)) && !defined(_CHPE_ONLY_) \
-      && (_MSC_VER >= 1900 /* VS 2015+ */)
+      && _MSC_VER >= 1900 /*< VS 2015+ */
 #    include <intrin.h>
 #    define GC_PREFETCH_FOR_WRITE(x) _m_prefetchw(x)
 /* TODO: Support also `_M_ARM` (`__prefetchw`). */
@@ -127,7 +127,8 @@ GC_API GC_ATTR_MALLOC GC_ATTR_ALLOC_SIZE(1) void *GC_CALL
  */
 #if !defined(GC_THREADS) || !defined(AO_HAVE_store)
 #  define GC_FAST_M_AO_STORE(my_fl, next) (void)(*(my_fl) = (next))
-#elif defined(__SIZEOF_POINTER__) && (__SIZEOF_POINTER__ > __SIZEOF_SIZE_T__)
+#elif defined(__SIZEOF_POINTER__) && defined(__SIZEOF_SIZE_T__) \
+    && __SIZEOF_POINTER__ > __SIZEOF_SIZE_T__
 /*
  * Directly use the gcc atomic intrinsic as the size of a pointer is
  * bigger than that of `AO_t`.

@@ -67,6 +67,8 @@ GC_register_disclaim_proc_inner(unsigned kind, GC_disclaim_proc proc,
 
   GC_obj_kinds[kind].ok_disclaim_proc = proc;
   GC_obj_kinds[kind].ok_mark_unconditionally = mark_unconditionally;
+  if (mark_unconditionally)
+    GC_has_mark_uncond_kinds = TRUE;
 }
 
 GC_API void GC_CALL
@@ -82,10 +84,11 @@ GC_init_finalized_malloc(void)
   }
 
   /*
-   * The finalizer closure is placed in the first pointer of the
-   * object in order to use the lower bits to distinguish live
-   * objects from objects on the free list.  The downside of this is
-   * that we need one-pointer offset interior pointers, and that
+   * The finalizer closure is placed in the first pointer of the object in
+   * order to use the lower bits to distinguish live objects from objects on
+   * the free list.  The downside of this is that we need one-pointer offset
+   * interior pointers, the returned object is not aligned to the allocation
+   * granule (unless the granule size matches that of a pointer), and that
    * `GC_base()` does not return the start of the user region.
    */
   GC_register_displacement_inner(sizeof(ptr_t));
@@ -101,7 +104,7 @@ GC_init_finalized_malloc(void)
       = GC_new_kind_inner(GC_new_free_list_inner(), GC_DS_LENGTH, TRUE, TRUE);
   GC_ASSERT(GC_finalized_kind != 0);
   GC_register_disclaim_proc_inner(GC_finalized_kind, GC_finalized_disclaim,
-                                  TRUE);
+                                  TRUE /* `mark_unconditionally` */);
   UNLOCK();
 }
 

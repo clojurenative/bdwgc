@@ -4,7 +4,7 @@
  * Copyright (c) 1998 by Fergus Henderson.  All rights reserved.
  * Copyright (c) 2000-2008 by Hewlett-Packard Development Company.
  * All rights reserved.
- * Copyright (c) 2008-2025 Ivan Maidanski
+ * Copyright (c) 2008-2026 Ivan Maidanski
  *
  * THIS MATERIAL IS PROVIDED AS IS, WITH ABSOLUTELY NO WARRANTY EXPRESSED
  * OR IMPLIED.  ANY USE IS AT YOUR OWN RISK.
@@ -233,21 +233,31 @@ GC_register_my_thread_inner(const struct GC_stack_base *sb,
      * around code that does not call back into the system libraries might
      * be OK.  (But this has not been tested across all Win32 versions.)
      */
-    for (i = 0;
-         InterlockedExchange(&dll_thread_table[i].tm.long_in_use, 1) != 0;
-         i++) {
+    for (i = 0;; i++) {
       /*
-       * Compare-and-swap would make this cleaner, but that is not
-       * supported before Windows 98 and NT 4.0.  In Windows 2000,
-       * `InterlockedExchange` is supposed to be replaced by
-       * `InterlockedExchangePointer`, but that is not really what
-       * is needed here.
+       * Store `crtn` before the slot is acquired (i.e. before `in_use` is
+       * set), so that a garbage collection running concurrently could never
+       * observe an acquired slot with a `NULL` `crtn` (dereferencing it,
+       * e.g. in `GC_stop_world()` or `GC_push_all_stacks()`, would crash).
+       * The store is skipped for a slot that has ever been used (its `crtn`
+       * is never reset back to `NULL` on the thread deletion).  Note that
+       * the slots are acquired in the index order, so all the slots with the
+       * index less than the current value of `GC_max_thread_index_p1` have
+       * their `crtn` initialized.
        */
-
+      if (UNLIKELY(NULL == dll_thread_table[i].crtn))
+        dll_thread_table[i].crtn = &dll_crtn_table[i];
       /*
-       * FIXME: We should eventually declare Windows 95 dead and use
-       * AO primitives here.
+       * Compare-and-swap would make this cleaner, but that is not supported
+       * before Windows 98 and NT 4.0.  In Windows 2000, `InterlockedExchange`
+       * is supposed to be replaced by `InterlockedExchangePointer`, but that
+       * is not really what is needed here.
+       * FIXME: We should eventually declare Windows 95 dead.
        */
+      if (!InterlockedExchange(
+              (/* no volatile */ LONG *)&dll_thread_table[i].tm.long_in_use,
+              1))
+        break; /*< slot `i` is acquired */
       if (i == MAX_THREADS - 1)
         ABORT("Too many threads");
     }
@@ -269,7 +279,6 @@ GC_register_my_thread_inner(const struct GC_stack_base *sb,
       GC_max_thread_index_p1 = MAX_THREADS;
     }
     me = (GC_thread)(dll_thread_table + i);
-    me->crtn = &dll_crtn_table[i];
     GC_ASSERT(!me->pending_delete_thread);
   } else
 #  endif
@@ -358,6 +367,22 @@ GC_win32_dll_lookup_thread(thread_id_t id)
   }
   return i <= my_max ? (GC_thread)(dll_thread_table + i) : NULL;
 }
+
+#    ifdef THREAD_LOCAL_ALLOC
+GC_INNER void
+GC_mark_dll_thread_tlfs(void)
+{
+  int i, my_max = GC_get_max_thread_index();
+
+  for (i = 0; i <= my_max; i++) {
+    if (AO_load_acquire(&dll_thread_table[i].tm.in_use)) {
+      GC_thread p = (/* no volatile */ GC_thread)(dll_thread_table + i);
+
+      GC_mark_thread_local_fls_for(&p->tlfs);
+    }
+  }
+}
+#    endif
 #  endif
 
 #  ifdef GC_PTHREADS
@@ -730,6 +755,9 @@ GC_start_world(void)
 
         if (p->pending_delete_thread) {
           p->pending_delete_thread = FALSE;
+#    ifdef THREAD_LOCAL_ALLOC
+          GC_destroy_thread_local(&p->tlfs);
+#    endif
           GC_delete_thread(p);
         }
       }
@@ -827,6 +855,39 @@ may_be_in_stack(ptr_t s)
   }
   return (last_info.Protect & PAGE_READWRITE) != 0
          && (last_info.Protect & PAGE_GUARD) == 0;
+}
+
+/*
+ * Return the lowest address not less than `lo` which is inside a committed
+ * (writable, non-guard) stack page; return `stack_end` if there is no such
+ * address below `stack_end`.  Needed because `sp` of a suspended thread might
+ * point to (or below) the guard page of the thread stack if the thread was
+ * frozen while growing its stack (e.g., in the middle of a deep recursion);
+ * reading a guard page raises `EXCEPTION_GUARD_PAGE` (0x80000001).
+ * Although `GC_mark_some()` fault handlers (both the SEH filter and the
+ * VEH-based one) can recover from it by restarting the collection, avoiding
+ * the fault entirely is cheaper at least (and the recovery used to miss this
+ * exception, as it handled access violations only).
+ */
+static ptr_t
+clamp_to_committed_stack(ptr_t lo, ptr_t stack_end)
+{
+  GC_ASSERT(I_HOLD_LOCK());
+  while (HOTTER_THAN(lo, stack_end)) {
+    MEMORY_BASIC_INFORMATION buf;
+
+    if (VirtualQuery(lo, &buf, sizeof(buf)) != sizeof(buf))
+      ABORT("VirtualQuery failed");
+    if (buf.State == MEM_COMMIT && (buf.Protect & PAGE_READWRITE) != 0
+        && (buf.Protect & PAGE_GUARD) == 0)
+      break; /*< `lo` is inside a committed stack page */
+    if (ADDR((ptr_t)buf.BaseAddress) > GC_WORD_MAX - buf.RegionSize)
+      ABORT("VirtualQuery returned wrong base/size"); /*< an overflow */
+
+    /* Skip the whole region of unsuitable (guard/reserved) pages. */
+    lo = (ptr_t)buf.BaseAddress + buf.RegionSize;
+  }
+  return lo;
 }
 
 /*
@@ -989,8 +1050,9 @@ GC_push_stack_for(GC_thread thread, thread_id_t self_id, GC_bool *pfound_me)
 #  endif
       }
     }
-#  ifdef THREAD_LOCAL_ALLOC
-    GC_ASSERT((thread->flags & IS_SUSPENDED) != 0 || !GC_world_stopped);
+#  if defined(THREAD_LOCAL_ALLOC) && !defined(GC_DISCOVER_TASK_THREADS)
+    GC_ASSERT((thread->flags & IS_SUSPENDED) != 0 || !GC_world_stopped
+              || GC_win32_dll_threads);
 #  endif
 
 #  ifndef WOW64_THREAD_CONTEXT_WORKAROUND
@@ -1119,7 +1181,25 @@ GC_push_stack_for(GC_thread thread, thread_id_t self_id, GC_bool *pfound_me)
     }
   }
 
-  GC_ASSERT(GC_dont_query_stack_min || stack_min == GC_get_stack_min(stack_end)
+#  ifdef MSWINCE
+  if (!GC_dont_query_stack_min)
+#  endif
+  {
+    stack_min = clamp_to_committed_stack(stack_min, stack_end);
+  }
+
+  /*
+   * Check the computed stack minimum against the current state of the thread
+   * stack.  The check is performed after the clamping to the committed stack
+   * region because `sp` of a suspended thread might point to a guard page
+   * (or even below it) if the thread is frozen while growing its stack.
+   * Likewise, the stack of a thread being terminated might be already
+   * unmapped (this is tolerated because of a race with `GC_DllMain()` in
+   * accessing `pending_delete_thread`), in which case `stack_min` is equal
+   * to `stack_end`, thus nothing is pushed.
+   */
+  GC_ASSERT(GC_dont_query_stack_min || stack_min == stack_end
+            || stack_min == GC_get_stack_min(stack_end)
             || (ADDR_GE(sp, stack_min) && ADDR_LT(stack_min, stack_end)
                 && ADDR_LT(GC_get_stack_min(stack_end), stack_min)));
 
@@ -1359,7 +1439,7 @@ GC_start_mark_threads_inner(void)
   ASSERT_CANCEL_DISABLED();
   if (GC_available_markers_m1 <= 0 || GC_parallel)
     return;
-  GC_wait_for_gc_completion(TRUE);
+  GC_wait_for_gc_completion();
 
   GC_ASSERT(0 == GC_fl_builder_count);
   /*
@@ -1605,23 +1685,23 @@ GC_win32_start_inner(struct GC_stack_base *sb, void *arg)
 #  endif
   GC_free(arg);
 
-  /*
-   * Clear the thread entry even if we exit with an exception.
-   * This is probably pointless, since an uncaught exception is
-   * supposed to result in the process being killed.
-   */
-#  ifndef NO_SEH_AVAILABLE
+#  if !defined(NO_SEH_AVAILABLE) && !defined(USE_ASM_SEH)
   ret = NULL; /*< to avoid "might be uninitialized" compiler warning */
 #    if GC_CLANG_PREREQ(3, 6)
 #      pragma GCC diagnostic push
 #      pragma GCC diagnostic ignored "-Wlanguage-extension-token"
 #    endif
+  /*
+   * Clear the thread entry even if we exit with an exception.
+   * This is probably pointless, since an uncaught exception is
+   * supposed to result in the process being killed.
+   */
   __try
 #  endif
   {
     ret = NUMERIC_TO_VPTR(start_routine(start_arg));
   }
-#  ifndef NO_SEH_AVAILABLE
+#  if !defined(NO_SEH_AVAILABLE) && !defined(USE_ASM_SEH)
   __finally
 #    if GC_CLANG_PREREQ(3, 6)
 #      pragma GCC diagnostic pop
@@ -2050,8 +2130,6 @@ GC_API
 BOOL WINAPI
 GC_DllMain(HINSTANCE inst, ULONG reason, LPVOID reserved)
 {
-  thread_id_t self_id;
-
   UNUSED_ARG(inst);
   /*
    * Note that `GC_use_threads_discovery` should be called by the client
@@ -2079,16 +2157,9 @@ GC_DllMain(HINSTANCE inst, ULONG reason, LPVOID reserved)
     /* FALLTHRU */
   case DLL_PROCESS_ATTACH:
     /* This may run with the collector uninitialized. */
-    self_id = GetCurrentThreadId();
-    if (GC_is_initialized && GC_main_thread_id != self_id) {
-      struct GC_stack_base sb;
+    if (GC_is_initialized && GetCurrentThreadId() != GC_main_thread_id) {
       /* Do not lock here. */
-#    ifdef GC_ASSERTIONS
-      int sb_result =
-#    endif
-          GC_get_stack_base(&sb);
-      GC_ASSERT(sb_result == GC_SUCCESS);
-      GC_register_my_thread_inner(&sb, self_id);
+      GC_register_my_detached_thread();
     } else {
       /* We already did it during `GC_thr_init()`, called by `GC_init()`. */
     }
@@ -2114,8 +2185,12 @@ GC_DllMain(HINSTANCE inst, ULONG reason, LPVOID reserved)
          * while holding the lock.
          */
         DETACH_THREAD_UNLOCK();
-        if (LIKELY(t != NULL))
+        if (LIKELY(t != NULL)) {
+#    ifdef THREAD_LOCAL_ALLOC
+          GC_destroy_thread_local_async(&t->tlfs, TRUE);
+#    endif
           GC_delete_thread(t);
+        }
       }
     }
     break;
